@@ -20,6 +20,8 @@ Status: implemented
 
 桌面现有独立的网页许可总开关，默认关闭；开启后仍免逐浏览器批准。云端不保存本机许可，桌面在线而 Web 通道未就绪时提示检查桌面网页访问设置或版本，不把离线直接断言为用户关闭。
 
+[电脑系统名称](../bug-fix/2026-11-15-web-computer-system-names.md)对旧登记名 Desktop 使用原已授权 Web 通道的只读认证接口补齐卡片名称；非默认目录名、设备身份、网页许可和目录在线状态仍保持原有含义。
+
 ## 记录归属
 
 [服务端审查](../../implemented/architecture/2026-11-03-server-architecture-and-scope-audit.md)部分重叠：普通 Web 是新增的账号信任边界，手机端到端密文约束继续有效。[持久中继](../../implemented/architecture/2026-11-05-persistent-relay-v2.md)部分重叠：保留手机协议和资格规则。本次检索没有应删除或归档的重复提案。
