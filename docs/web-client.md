@@ -64,4 +64,6 @@ Go 集成测试必须设置指向隔离 PostgreSQL 的 `BRIDGE_TEST_DATABASE_URL
 
 端到端夹具：在服务端运行 `go run ./internal/webproxy/testdata/fixture.go <私有临时目录>/fixture.json`，它绑定回环 18878/18879，创建独立测试 schema 和两个合成桌面；在桌面仓库运行 `python -B tests/browser/cloud-web-fixture.py <同一文件>`，再运行 `playwright test -c tests/browser/cloud-web.config.cjs`。需要 Chromium/WebKit；本机可设置 `CMB_CHROMIUM_CHANNEL=msedge` 使用已安装 Edge。夹具含临时设备令牌，禁止提交或上传。运行结束后停止夹具并清理其测试 schema/数据库。
 
+复现生产 HTTP2 并发时，同时设置 `BRIDGE_WEB_FIXTURE_CERT`、`BRIDGE_WEB_FIXTURE_KEY`，Go 夹具在固定回环 18879 启用 TLS/HTTP2。桌面夹具可追加 `--request-delay-ms 500`；浏览器测试设置 `CMB_CLOUD_WEB_TLS=1`，仅为这个回环测试地址允许本机测试证书，并断言实际使用 h2。保留生产每网页会话八路限制；无延迟 HTTP/1.1 的结果不能证明启动预加载不会触发限流。此开关只属于 testdata 夹具，生产配置、证书与 API 不变。
+
 线协议见 [account-Web 协议](../protocol/web-proxy-v1.md)。

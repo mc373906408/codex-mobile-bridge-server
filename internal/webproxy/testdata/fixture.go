@@ -52,6 +52,13 @@ func main() {
 	c.Development = true
 	c.Origin = "http://127.0.0.1:18878"
 	c.WebOrigin = "http://127.0.0.1:18879"
+	cert, key := os.Getenv("BRIDGE_WEB_FIXTURE_CERT"), os.Getenv("BRIDGE_WEB_FIXTURE_KEY")
+	if (cert == "") != (key == "") {
+		log.Fatal("both loopback fixture certificate and key are required")
+	}
+	if cert != "" {
+		c.WebOrigin = "https://127.0.0.1:18879"
+	}
 	c.DatabaseURL = u.String()
 	hash, err := security.Password("test-only-password-123")
 	must(err)
@@ -76,7 +83,13 @@ func main() {
 	one := &http.Server{Addr: "127.0.0.1:18878", Handler: app, ReadHeaderTimeout: 10 * time.Second}
 	two := &http.Server{Addr: "127.0.0.1:18879", Handler: app, ReadHeaderTimeout: 10 * time.Second}
 	go func() { done <- one.ListenAndServe() }()
-	go func() { done <- two.ListenAndServe() }()
+	go func() {
+		if cert != "" {
+			done <- two.ListenAndServeTLS(cert, key)
+		} else {
+			done <- two.ListenAndServe()
+		}
+	}()
 	select {
 	case err := <-done:
 		log.Print(err)
