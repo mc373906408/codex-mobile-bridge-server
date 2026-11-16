@@ -68,6 +68,9 @@ func (a *Server) setupPrincipal(r *http.Request) (store.AdministratorSetup, stri
 			return store.AdministratorSetup{}, "", err
 		}
 	} else {
+		if !a.administratorHost(r) {
+			return store.AdministratorSetup{}, "", failure{401, "administrator_setup_required"}
+		}
 		cookie, err := r.Cookie(a.setupCookieName())
 		if err != nil || len(cookie.Value) != 43 {
 			return store.AdministratorSetup{}, "", failure{401, "administrator_setup_required"}
@@ -79,7 +82,7 @@ func (a *Server) setupPrincipal(r *http.Request) (store.AdministratorSetup, stri
 		return setup, token, failure{401, "administrator_setup_required"}
 	}
 	if err == nil && web && r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if r.Header.Get("Origin") != a.Config.Origin || r.Header.Get("X-CSRF-Token") != setup.CSRF {
+		if r.Header.Get("Origin") != a.Config.AdministratorOrigin() || r.Header.Get("X-CSRF-Token") != setup.CSRF {
 			return setup, token, failure{403, "csrf_required"}
 		}
 	}

@@ -9,7 +9,7 @@
 <header>
   <a class="wordmark" href="/">BRIDGE<span>/ CLOUD</span></a>
   <div class="header-tools">
-    {{if not .Login}}<a class="home-admin-link" href="/admin">{{.Text.admin_entry}} <span aria-hidden="true">&rarr;</span></a>{{end}}
+    {{if not .Login}}<a class="home-admin-link" href="{{.AdminURL}}">{{.Text.admin_entry}} <span aria-hidden="true">&rarr;</span></a>{{end}}
     <span class="badge">{{if .Hosted}}{{.Text.hosting_official}}{{else}}{{.Text.hosting_selfhost}}{{end}}</span>
     <nav class="language-nav" aria-label="{{.Text.language_label}}">
       <a href="?lang=zh-CN" lang="zh-CN" {{if eq .Language "zh-CN"}}aria-current="true"{{end}}>&#20013;&#25991;</a>
@@ -53,7 +53,7 @@
       <li><span>02</span><div><h3>{{.Text.home_step_pair}}</h3><p>{{.Text.home_step_pair_help}}</p></div></li>
       <li><span>03</span><div><h3>{{.Text.home_step_connect}}</h3><p>{{.Text.home_step_connect_help}}</p></div></li>
     </ol>
-    <a class="button-link" href="/admin">{{.Text.admin_entry}} <span aria-hidden="true">&rarr;</span></a>
+    <a class="button-link" href="{{.AdminURL}}">{{.Text.admin_entry}} <span aria-hidden="true">&rarr;</span></a>
     <p class="fine">{{.Text.home_admin_help}}</p>
   {{end}}
   </section>

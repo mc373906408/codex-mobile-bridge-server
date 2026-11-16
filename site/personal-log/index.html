@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="自研工具开发日志，记录个人工具开发中的实现思路、问题排查与学习笔记。">
+  <meta name="color-scheme" content="light">
+  <title>自研工具开发日志</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="wordmark" href="/" aria-label="自研工具开发日志首页">
+        <span class="mark" aria-hidden="true">记</span>
+        <span>自研工具开发日志</span>
+      </a>
+      <nav aria-label="主导航">
+        <a href="#journal">开发记录</a>
+        <a href="#about">关于本站</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="page-shell">
+    <section class="intro" aria-labelledby="site-title">
+      <div class="intro-copy">
+        <p class="eyebrow"><span class="small-line" aria-hidden="true"></span>个人学习 · 工具开发 · 过程记录</p>
+        <h1 id="site-title">自研工具<span>开发日志</span></h1>
+        <p class="intro-text">从一个小问题开始，把工具一点点做出来。<br class="desktop-break">在这里，记录实现思路、排查过程，也记录值得记住的细节。</p>
+        <a class="text-link" href="#journal">阅读开发记录 <span aria-hidden="true">↓</span></a>
+      </div>
+      <aside class="notebook" aria-label="记录习惯">
+        <div class="notebook-top"><span>开发手记</span><span class="notebook-number">01 / 03</span></div>
+        <p class="notebook-title">让下一次修改，<br>有迹可循。</p>
+        <ol>
+          <li><span>01</span>写清楚遇到的问题</li>
+          <li><span>02</span>留下选择与取舍</li>
+          <li><span>03</span>核实实际运行结果</li>
+        </ol>
+        <div class="notebook-bottom"><span class="ink-dot" aria-hidden="true"></span>持续整理，逐步完善</div>
+      </aside>
+    </section>
+
+    <section id="journal" class="journal" aria-labelledby="journal-title">
+      <div class="section-heading">
+        <div><p class="eyebrow">JOURNAL</p><h2 id="journal-title">开发记录</h2></div>
+        <p class="section-caption">把过程写下来，也把边界说清楚。</p>
+      </div>
+      <div class="journal-layout">
+        <aside class="journal-index" aria-label="本页目录">
+          <p class="index-label">本页目录</p>
+          <a href="#connection"><span>01</span>连接与授权</a>
+          <a href="#web-resources"><span>02</span>网页与版本</a>
+          <a href="#device-names"><span>03</span>名称与细节</a>
+          <p class="index-note">记录整理日期<br><time datetime="2026-11-16">2026 年 11 月 16 日</time></p>
+        </aside>
+        <div class="entries">
+          <article id="connection" class="entry" aria-labelledby="connection-title">
+            <div class="entry-meta"><span class="entry-number">01</span><span class="tag">实现思路</span><span>连接与授权</span></div>
+            <h3 id="connection-title">连接成功之后，还需要哪些检查？</h3>
+            <p class="entry-lead">在桌面与手机之间建立连接，只是工具运行的第一步。</p>
+            <p>开发跨设备工具时，账号登录、设备配对、连接许可和通知同意分别解决不同的问题。账号决定数据归属；设备配对确认手机与桌面的关系；连接开关决定当前是否允许访问；通知则需要另外取得用户同意。</p>
+            <p>排查问题时，分别查看这些状态更容易找到原因。页面显示“在线”并不代表所有操作都已获准；连接到期或被撤销后，也需要及时结束正在进行的请求。</p>
+            <div class="entry-takeaway"><span>记下这一点</span><p>把每个状态的含义写清楚，再检查它如何影响实际操作。</p></div>
+          </article>
+
+          <article id="web-resources" class="entry" aria-labelledby="web-resources-title">
+            <div class="entry-meta"><span class="entry-number">02</span><span class="tag">开发笔记</span><span>网页与版本</span></div>
+            <h3 id="web-resources-title">让网页跟随桌面端的当前版本</h3>
+            <p class="entry-lead">减少两份网页资源之间需要人工同步的地方。</p>
+            <p>同一套工具有桌面和网页入口时，复制静态资源很方便，但也容易出现桌面已经更新、远端网页还停留在旧版的情况。当前项目采用按需读取桌面网页资源的方式，让网页内容来自所选电脑正在运行的版本。</p>
+            <p>这种选择也带来明确的条件：电脑需要在线并开启网页访问。电脑离线时，网页应当说明当前状态；网络中断后，尚未确认结果的写入不能直接自动重放。</p>
+            <div class="entry-takeaway"><span>记下这一点</span><p>记录方案的便利之处，也记录它依赖的条件。</p></div>
+          </article>
+
+          <article id="device-names" class="entry" aria-labelledby="device-names-title">
+            <div class="entry-meta"><span class="entry-number">03</span><span class="tag">问题整理</span><span>名称与细节</span></div>
+            <h3 id="device-names-title">一张电脑卡片，也值得认真打磨</h3>
+            <p class="entry-lead">默认名称看似无关紧要，多台电脑并列时却会影响辨认。</p>
+            <p>早期登记的电脑可能都叫“Desktop”。整理网页电脑列表时，为这类默认名称补充系统名称，可以让用户更容易找到目标电脑。已有的自定义名称则应当保留。</p>
+            <p>补充名称依赖已经允许的只读通道。读取失败时保留原名称，避免把一次网络失败解释成电脑不存在，也避免为了更新一行文字触发新的聊天或设备授权。</p>
+            <div class="entry-takeaway"><span>记下这一点</span><p>小改动也需要明确：读取了什么，影响了什么，失败时显示什么。</p></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="about" class="about" aria-labelledby="about-title">
+      <div><p class="eyebrow">ABOUT</p><h2 id="about-title">关于本站</h2></div>
+      <div class="about-copy">
+        <p>这里是一份个人工具开发手记，用来整理软件开发过程中的学习笔记、实现思路和问题排查记录。内容围绕实际项目逐步补充，记录整理时间不等同于功能上线时间。</p>
+        <p>笔记中的实现说明对应当前项目状态。代码构建、浏览器检查与真实设备运行各有验证范围，记录时尽量将已经核实的结果和仍需检查的部分说清楚。</p>
+        <a class="text-link" href="https://github.com/mc373906408/codex-mobile-bridge-server" rel="noopener noreferrer" target="_blank">查看相关项目源码 <span aria-hidden="true">↗</span></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p>© 2026 自研工具开发日志</p>
+      <p class="footer-motto">学习 · 实践 · 记录</p>
+      <div class="filing-links">
+        <!-- filing-links:start -->
+        <!-- 备案通过后，使用构建脚本写入真实备案编号及官方查询链接。 -->
+        <!-- filing-links:end -->
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

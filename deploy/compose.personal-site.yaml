@@ -1,0 +1,18 @@
+# Opt-in domain layout, for an approved site on standard HTTP/HTTPS ports.
+# Existing custom TLS / 8787 deployments must preserve their active configuration.
+services:
+  server:
+    environment:
+      BRIDGE_ORIGIN: https://${BRIDGE_DOMAIN:?Set BRIDGE_DOMAIN}
+      BRIDGE_WEB_ORIGIN: https://${BRIDGE_DOMAIN:?Set BRIDGE_DOMAIN}
+      BRIDGE_ADMIN_ORIGIN: https://${BRIDGE_ADMIN_DOMAIN:?Set BRIDGE_ADMIN_DOMAIN}
+  https:
+    environment:
+      BRIDGE_ADMIN_DOMAIN: ${BRIDGE_ADMIN_DOMAIN:?Set BRIDGE_ADMIN_DOMAIN}
+      PERSONAL_SITE_DOMAIN: ${PERSONAL_SITE_DOMAIN:?Set PERSONAL_SITE_DOMAIN}
+      PERSONAL_SITE_APEX: ${PERSONAL_SITE_APEX:?Set PERSONAL_SITE_APEX}
+    ports:
+      - '80:80'
+    volumes:
+      - ./deploy/Caddyfile.personal-site:/etc/caddy/Caddyfile:ro
+      - ${PERSONAL_SITE_ROOT:?Set PERSONAL_SITE_ROOT to a prepared static directory}:/srv/personal-log:ro

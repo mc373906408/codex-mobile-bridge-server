@@ -15,7 +15,7 @@ import (
 
 type Config struct {
 	Mode, Listen, Origin, DatabaseURL string
-	WebOrigin                         string
+	WebOrigin, AdminOrigin            string
 	DataKey                           []byte
 	AdminLogin, AdminPassword         string
 	Development                       bool
@@ -48,6 +48,18 @@ type APNS struct {
 func (c Config) Paid() bool         { return c.Mode == "hosted" }
 func (c Config) MailEnabled() bool  { return c.SMTP.Address != "" }
 func (c Config) UmengEnabled() bool { return c.Umeng.AppKey != "" && c.Umeng.MasterSecret != "" }
+func (c Config) AdministratorOrigin() string {
+	if c.AdminOrigin != "" {
+		return c.AdminOrigin
+	}
+	return c.Origin
+}
+func (c Config) AdministratorURL() string {
+	if c.AdminOrigin != "" {
+		return c.AdminOrigin + "/admin"
+	}
+	return "/admin"
+}
 func (c Config) APNSEnabled() bool {
 	return c.APNS.TeamID != "" && c.APNS.KeyID != "" && c.APNS.Topic != "" && c.APNS.PrivateKey != ""
 }
@@ -75,6 +87,7 @@ func Load() (Config, error) {
 		Mode: env("BRIDGE_MODE", "selfhost"), Listen: env("BRIDGE_LISTEN", "127.0.0.1:8080"),
 		Origin:      env("BRIDGE_ORIGIN", "http://127.0.0.1:8080"),
 		WebOrigin:   os.Getenv("BRIDGE_WEB_ORIGIN"),
+		AdminOrigin: os.Getenv("BRIDGE_ADMIN_ORIGIN"),
 		Development: os.Getenv("BRIDGE_DEVELOPMENT") == "true",
 		AdminLogin:  os.Getenv("BRIDGE_ADMIN_LOGIN"),
 		MaxGateways: 8, MaxInstallations: 16, MaxConnections: 1024, MaxPerGateway: 16,
@@ -154,19 +167,34 @@ func Load() (Config, error) {
 }
 
 func (c Config) Validate() error {
+	if c.AdminOrigin != "" {
+		other := c
+		other.Origin = c.AdminOrigin
+		other.WebOrigin, other.AdminOrigin = "", ""
+		if err := other.Validate(); err != nil {
+			return errors.New("invalid BRIDGE_ADMIN_ORIGIN: " + err.Error())
+		}
+		admin, _ := url.Parse(c.AdminOrigin)
+		for _, origin := range []string{c.Origin, c.WebOrigin} {
+			u, err := url.Parse(origin)
+			if err == nil && u.Host == admin.Host {
+				return errors.New("BRIDGE_ADMIN_ORIGIN must use a separate authority")
+			}
+		}
+	}
 	if c.WebOrigin != "" {
-		if c.WebOrigin == c.Origin {
-			return errors.New("BRIDGE_WEB_ORIGIN must be separate from BRIDGE_ORIGIN")
+		if c.WebOrigin == c.Origin && c.AdminOrigin == "" {
+			return errors.New("sharing BRIDGE_WEB_ORIGIN with BRIDGE_ORIGIN requires a separate BRIDGE_ADMIN_ORIGIN")
 		}
 		other := c
 		other.Origin = c.WebOrigin
-		other.WebOrigin = ""
+		other.WebOrigin, other.AdminOrigin = "", ""
 		if err := other.Validate(); err != nil {
 			return errors.New("invalid BRIDGE_WEB_ORIGIN: " + err.Error())
 		}
 		primary, primaryErr := url.Parse(c.Origin)
 		web, _ := url.Parse(c.WebOrigin)
-		if primaryErr == nil && primary.Host == web.Host {
+		if primaryErr == nil && primary.Host == web.Host && c.WebOrigin != c.Origin {
 			return errors.New("BRIDGE_WEB_ORIGIN must use a separate authority")
 		}
 	}

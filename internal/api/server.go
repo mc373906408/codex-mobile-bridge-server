@@ -26,6 +26,7 @@ type Server struct {
 	Store          *store.Store
 	Hub            *relay.Hub
 	mux            *http.ServeMux
+	adminMux       *http.ServeMux
 	dummyHash      string
 	bootstrapSlots chan struct{}
 }
@@ -43,7 +44,7 @@ func New(c config.Config, s *store.Store) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Server{Config: c, Store: s, Hub: relay.New(s, c), mux: http.NewServeMux(), dummyHash: dummy, bootstrapSlots: make(chan struct{}, max(1, c.MaxConnections))}
+	a := &Server{Config: c, Store: s, Hub: relay.New(s, c), mux: http.NewServeMux(), adminMux: http.NewServeMux(), dummyHash: dummy, bootstrapSlots: make(chan struct{}, max(1, c.MaxConnections))}
 	a.routes()
 	return a, nil
 }
@@ -56,7 +57,13 @@ func (a *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		webHost = v.Host
 	}
 	isWeb := webHost != "" && r.Host == webHost
-	if r.Host != u.Host && !isWeb {
+	adminHost := ""
+	if a.Config.AdminOrigin != "" {
+		v, _ := url.Parse(a.Config.AdminOrigin)
+		adminHost = v.Host
+	}
+	isAdmin := adminHost != "" && r.Host == adminHost
+	if r.Host != u.Host && !isWeb && !isAdmin {
 		http.Error(w, "invalid host", http.StatusBadRequest)
 		return
 	}
@@ -72,7 +79,7 @@ func (a *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if isWeb {
+	if isWeb && (webHost != u.Host || r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/_bridge/") || strings.HasPrefix(r.URL.Path, "/d/")) {
 		if err := a.serveWebClient(w, r); err != nil {
 			a.respondError(w, err)
 		}
@@ -82,11 +89,25 @@ func (a *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.respondError(w, bad("query_not_allowed"))
 		return
 	}
-	a.mux.ServeHTTP(w, r)
+	if isAdmin {
+		a.adminMux.ServeHTTP(w, r)
+	} else {
+		a.mux.ServeHTTP(w, r)
+	}
 }
 
 func (a *Server) handle(pattern string, handler func(http.ResponseWriter, *http.Request) error) {
-	a.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+	a.handleOn(a.mux, pattern, handler)
+}
+func (a *Server) handleAdmin(pattern string, handler func(http.ResponseWriter, *http.Request) error) {
+	mux := a.mux
+	if a.Config.AdminOrigin != "" {
+		mux = a.adminMux
+	}
+	a.handleOn(mux, pattern, handler)
+}
+func (a *Server) handleOn(mux *http.ServeMux, pattern string, handler func(http.ResponseWriter, *http.Request) error) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if err := handler(w, r); err != nil {
 			a.respondError(w, err)
 		}
@@ -151,6 +172,9 @@ func (a *Server) principal(r *http.Request) (store.Principal, error) {
 			return store.Principal{}, err
 		}
 	} else {
+		if !a.administratorHost(r) {
+			return store.Principal{}, failure{401, "authentication_required"}
+		}
 		cookie, err := r.Cookie(a.cookieName())
 		if err != nil {
 			return store.Principal{}, failure{401, "authentication_required"}
@@ -165,7 +189,7 @@ func (a *Server) principal(r *http.Request) (store.Principal, error) {
 		return p, err
 	}
 	if web && r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if r.Header.Get("Origin") != a.Config.Origin || r.Header.Get("X-CSRF-Token") != p.CSRF {
+		if r.Header.Get("Origin") != a.Config.AdministratorOrigin() || r.Header.Get("X-CSRF-Token") != p.CSRF {
 			return p, failure{403, "csrf_required"}
 		}
 	}
@@ -177,6 +201,10 @@ func (a *Server) administrator(r *http.Request) (store.Principal, error) {
 		err = store.ErrDenied
 	}
 	return p, err
+}
+func (a *Server) administratorHost(r *http.Request) bool {
+	u, _ := url.Parse(a.Config.AdministratorOrigin())
+	return r.Host == u.Host
 }
 
 func (a *Server) device(r *http.Request, role string, cloud bool) (store.Device, string, error) {
@@ -337,7 +365,7 @@ func (a *Server) routes() {
 	a.handle("POST /v1/auth/registration-verify", a.verifyRegistrationCode)
 	a.handle("POST /v1/auth/register", a.register)
 	a.handle("POST /v1/auth/login", a.login)
-	a.handle("POST /v1/admin/auth/setup", a.finishAdministratorSetup)
+	a.handleAdmin("POST /v1/admin/auth/setup", a.finishAdministratorSetup)
 	a.handle("POST /v1/auth/refresh", a.refresh)
 	a.handle("POST /v1/auth/logout", a.logout)
 	a.handle("POST /v1/auth/forgot", a.forgot)
@@ -353,6 +381,25 @@ func (a *Server) routes() {
 	a.handle("GET /v1/ws/web-gateway", a.webGatewaySocket)
 	a.adminRoutes()
 	a.webRoutes()
+	if a.Config.AdminOrigin != "" {
+		for _, route := range []struct {
+			pattern string
+			handler func(http.ResponseWriter, *http.Request) error
+		}{
+			{"GET /v1/account", a.account},
+			{"GET /v1/auth/sessions", a.sessions},
+			{"DELETE /v1/auth/sessions/{id}", a.revokeSession},
+			{"POST /v1/auth/logout", a.logout},
+		} {
+			handler := route.handler
+			a.handleAdmin(route.pattern, func(w http.ResponseWriter, r *http.Request) error {
+				if _, err := a.administrator(r); err != nil {
+					return err
+				}
+				return handler(w, r)
+			})
+		}
+	}
 }
 
 func (a *Server) capabilities(w http.ResponseWriter, r *http.Request) error {
@@ -373,7 +420,7 @@ func (a *Server) capabilities(w http.ResponseWriter, r *http.Request) error {
 		"registration_flow":      registrationFlow,
 		"redemption_code_length": redemptionCodeLength,
 		"redemption_batch_limit": redemptionBatchLimit,
-		"redemption_web":         false, "web_home": "/", "web_console": "/admin",
+		"redemption_web":         false, "web_home": "/", "web_console": a.Config.AdministratorURL(),
 		"administrator_login": "username", "administrator_initial_setup": true, "web_languages": []string{"zh-CN", "en"},
 		"web_access":     "administrator_only",
 		"web_client":     map[string]any{"enabled": a.Config.WebOrigin != "", "origin": a.Config.WebOrigin, "protocol": "bridge-web-proxy-v1"},

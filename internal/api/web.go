@@ -16,10 +16,15 @@ var adminTemplate = template.Must(template.ParseFS(webFiles, "web/admin.html"))
 func (a *Server) webRoutes() {
 	a.handle("GET /{$}", a.page)
 	a.handle("GET /reset", a.page)
-	a.handle("GET /admin", a.page)
-	a.handle("GET /admin/setup", a.page)
-	a.handle("POST /web/login", a.webLogin)
-	a.mux.HandleFunc("GET /assets/{name}", func(w http.ResponseWriter, r *http.Request) {
+	a.handleAdmin("GET /admin", a.page)
+	a.handleAdmin("GET /admin/setup", a.page)
+	a.handleAdmin("POST /web/login", a.webLogin)
+	if a.Config.AdminOrigin != "" {
+		a.adminMux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/admin", http.StatusSeeOther)
+		})
+	}
+	assets := func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		if name != "app.js" && name != "campaigns.js" && name != "topups.js" && name != "style.css" && name != "locale_zh-CN.json" && name != "locale_en.json" {
 			http.NotFound(w, r)
@@ -38,7 +43,11 @@ func (a *Server) webRoutes() {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		}
 		_, _ = w.Write(data)
-	})
+	}
+	a.mux.HandleFunc("GET /assets/{name}", assets)
+	if a.Config.AdminOrigin != "" {
+		a.adminMux.HandleFunc("GET /assets/{name}", assets)
+	}
 }
 
 func (a *Server) page(w http.ResponseWriter, r *http.Request) error {
@@ -47,7 +56,7 @@ func (a *Server) page(w http.ResponseWriter, r *http.Request) error {
 	if r.URL.Path == "/" || r.URL.Path == "/reset" {
 		return pageTemplate.Execute(w, map[string]any{"Mode": a.Config.Mode, "Hosted": a.Config.Paid(),
 			"Home": r.URL.Path == "/", "Reset": r.URL.Path == "/reset",
-			"Language": language, "Text": text})
+			"Language": language, "Text": text, "AdminURL": a.Config.AdministratorURL()})
 	}
 	if r.URL.Path == "/admin/setup" {
 		setup, _, err := a.setupPrincipal(r)
@@ -56,7 +65,7 @@ func (a *Server) page(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 		return pageTemplate.Execute(w, map[string]any{"Mode": a.Config.Mode, "Hosted": a.Config.Paid(), "Setup": true,
-			"SetupLogin": setup.Login, "CSRF": setup.CSRF, "Language": language, "Text": text})
+			"SetupLogin": setup.Login, "CSRF": setup.CSRF, "Language": language, "Text": text, "AdminURL": a.Config.AdministratorURL()})
 	}
 	p, err := a.principal(r)
 	authenticated := err == nil
@@ -80,7 +89,7 @@ func (a *Server) page(w http.ResponseWriter, r *http.Request) error {
 		http.SetCookie(w, &http.Cookie{Name: name, Value: csrf, Path: "/", MaxAge: 1800, HttpOnly: true, Secure: !a.Config.Development, SameSite: http.SameSiteStrictMode})
 	}
 	return pageTemplate.Execute(w, map[string]any{"Mode": a.Config.Mode, "Hosted": a.Config.Paid(), "Login": true, "CSRF": csrf,
-		"Changed": r.URL.Query().Get("changed") == "1", "Language": language, "Text": text})
+		"Changed": r.URL.Query().Get("changed") == "1", "Language": language, "Text": text, "AdminURL": a.Config.AdministratorURL()})
 }
 func (a *Server) webLogin(w http.ResponseWriter, r *http.Request) error {
 	name := "__Host-bridge_guest"
@@ -88,7 +97,7 @@ func (a *Server) webLogin(w http.ResponseWriter, r *http.Request) error {
 		name = "bridge_dev_guest"
 	}
 	guest, err := r.Cookie(name)
-	if err != nil || r.Header.Get("Origin") != a.Config.Origin || len(guest.Value) != 43 || guest.Value != r.Header.Get("X-CSRF-Token") {
+	if err != nil || r.Header.Get("Origin") != a.Config.AdministratorOrigin() || len(guest.Value) != 43 || guest.Value != r.Header.Get("X-CSRF-Token") {
 		return failure{403, "csrf_required"}
 	}
 	var in loginInput
