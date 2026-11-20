@@ -15,7 +15,10 @@ func TestSessionCleanupRetainsCurrentDirectoryWithoutGrantingAccess(t *testing.T
 	a := testutil.Account(t, s, "directory-retention")
 	g := enrollDirectoryDevice(t, s, a, "gateway", "Desktop", 1)
 	m := enrollDirectoryDevice(t, s, a, "mobile", "Phone", 2)
-	b := directory(t, s, m)[0]
+	b, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.Pool.Exec(ctx, "UPDATE sessions SET refresh_expires_at=now()-interval '1 year' WHERE id IN ($1,$2)", g.SessionID, m.SessionID); err != nil {
 		t.Fatal(err)
 	}

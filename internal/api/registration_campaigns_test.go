@@ -114,11 +114,11 @@ func TestRegistrationTrialUsesExistingCloudEligibilityAndResponse(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindings, err := s.DeviceBindings(ctx, m)
-	if err != nil || len(bindings) != 1 || bindings[0].Status != "pending" {
-		t.Fatal("trial approved a device", bindings, err)
+	pending, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, "", true)
+	if err != nil || pending.Status != "pending" {
+		t.Fatal("trial approved a device", pending, err)
 	}
-	b, err := s.SetBindingAccess(ctx, bindings[0].ID, g, m.PublicKey, true, bindings[0].AccessRevision, true)
+	b, err := s.ConfirmPairing(ctx, pending.ID, g, m.PublicKey, pending.AccessRevision, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ func (a *Server) deviceRoutes() {
 	a.handle("GET /v1/bindings", a.bindings)
 	a.handle("GET /v1/gateway/bindings", a.gatewayBindings)
 	a.handle("GET /v1/mobile/bindings", a.mobileBindings)
+	a.handle("POST /v1/mobile/pair", a.startPairing)
 	a.handle("GET /v1/gateway/bindings/{id}", a.gatewayBinding)
 	a.handle("POST /v1/gateway/bindings/{id}/access", a.bindingAccess)
 	a.handle("GET /v1/bindings/{id}", a.mobileBinding)
@@ -129,7 +130,7 @@ func (a *Server) gatewayBinding(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	b.GatewayOnline = !b.DeviceRevoked && a.Hub.GatewayOnline(b.GatewayID)
+	a.bindingPresence(&b)
 	writeJSON(w, 200, b)
 	return nil
 }
@@ -143,7 +144,7 @@ func (a *Server) bindings(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	for i := range items {
-		items[i].GatewayOnline = !items[i].DeviceRevoked && a.Hub.GatewayOnline(items[i].GatewayID)
+		a.bindingPresence(&items[i])
 	}
 	writeJSON(w, 200, map[string]any{"bindings": items})
 	return nil
@@ -158,9 +159,16 @@ func (a *Server) gatewayBindings(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	for i := range items {
-		items[i].GatewayOnline = !items[i].DeviceRevoked && a.Hub.GatewayOnline(items[i].GatewayID)
+		a.bindingPresence(&items[i])
 	}
-	return a.writeDeviceDirectory(w, r, d, items)
+	return a.writeDeviceDirectory(w, r, d, items, nil)
+}
+
+func (a *Server) bindingPresence(binding *store.Binding) {
+	binding.GatewayOnline = !binding.DeviceRevoked && a.Hub.GatewayOnline(binding.GatewayID)
+	if !binding.MobileOnline && !binding.DeviceRevoked && binding.SessionsValid {
+		binding.MobileOnline = a.Hub.MobileRecentlyActive(binding.InstallationID)
+	}
 }
 
 func (a *Server) mobileBindings(w http.ResponseWriter, r *http.Request) error {
@@ -178,11 +186,18 @@ func (a *Server) mobileBindings(w http.ResponseWriter, r *http.Request) error {
 	for i := range items {
 		items[i].GatewayOnline = !items[i].DeviceRevoked && a.Hub.GatewayOnline(items[i].GatewayID)
 	}
-	return a.writeDeviceDirectory(w, r, d, items)
+	gateways, err := a.Store.PairingGateways(r.Context(), d)
+	if err != nil {
+		return err
+	}
+	for index := range gateways {
+		gateways[index].Online = a.Hub.GatewayOnline(gateways[index].ID)
+	}
+	return a.writeDeviceDirectory(w, r, d, items, gateways)
 }
 
 // One entitlement lookup for the entire account directory, independent of online presence.
-func (a *Server) writeDeviceDirectory(w http.ResponseWriter, r *http.Request, d store.Device, items []store.Binding) error {
+func (a *Server) writeDeviceDirectory(w http.ResponseWriter, r *http.Request, d store.Device, items []store.Binding, gateways []store.PairingGateway) error {
 	e, err := a.Store.Entitlement(r.Context(), d.AccountID, a.Config.Paid())
 	if err != nil {
 		return err
@@ -191,10 +206,48 @@ func (a *Server) writeDeviceDirectory(w http.ResponseWriter, r *http.Request, d 
 		allowed := e.Active && items[i].Status == "active" && !items[i].DeviceRevoked && items[i].SessionsValid
 		items[i].AccessAllowed = &allowed
 	}
-	writeJSON(w, 200, map[string]any{"bindings": items, "access": map[string]any{
+	result := map[string]any{"bindings": items, "access": map[string]any{
 		"version": 1, "origin": a.Config.Origin, "account_id": d.AccountID, "device_id": d.ID,
 		"entitlement_active": e.Active,
-	}})
+	}}
+	if d.Role == "mobile" {
+		result["gateways"] = gateways
+	}
+	writeJSON(w, 200, result)
+	return nil
+}
+
+func (a *Server) startPairing(w http.ResponseWriter, r *http.Request) error {
+	d, _, err := a.device(r, "mobile", true)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Gateway     string `json:"gateway_id"`
+		Key         string `json:"gateway_public_key"`
+		Replacement string `json:"replace_binding_id"`
+	}
+	if err = body(w, r, &in); err != nil {
+		return err
+	}
+	if err = validID(in.Gateway); err != nil {
+		return err
+	}
+	if in.Replacement != "" {
+		if err = validID(in.Replacement); err != nil {
+			return err
+		}
+	}
+	key, err := store.PublicKey(in.Key)
+	if err != nil {
+		return bad("invalid_public_key")
+	}
+	binding, err := a.Store.StartPairing(r.Context(), d, in.Gateway, key, in.Replacement, a.Config.Paid())
+	if err != nil {
+		return err
+	}
+	binding.GatewayOnline = a.Hub.GatewayOnline(binding.GatewayID)
+	writeJSON(w, 200, binding)
 	return nil
 }
 
@@ -237,6 +290,8 @@ func (a *Server) bindingAccess(w http.ResponseWriter, r *http.Request) error {
 		Allowed  *bool  `json:"allowed"`
 		Revision *int64 `json:"expected_revision"`
 		Key      string `json:"mobile_public_key"`
+		Confirm  bool   `json:"confirm_pairing"`
+		Replace  string `json:"replace_binding_id"`
 	}
 	if err = body(w, r, &in); err != nil {
 		return err
@@ -248,12 +303,28 @@ func (a *Server) bindingAccess(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return bad("invalid_public_key")
 	}
-	b, err := a.Store.SetBindingAccess(r.Context(), id, d, key, *in.Allowed, *in.Revision, a.Config.Paid())
+	if in.Confirm && !*in.Allowed || !in.Confirm && in.Replace != "" {
+		return bad("invalid_pairing_confirmation")
+	}
+	var b store.Binding
+	if in.Confirm {
+		if in.Replace != "" {
+			if err = validID(in.Replace); err != nil {
+				return err
+			}
+		}
+		b, err = a.Store.ConfirmPairing(r.Context(), id, d, key, *in.Revision, a.Config.Paid(), in.Replace)
+	} else {
+		b, err = a.Store.SetBindingAccess(r.Context(), id, d, key, *in.Allowed, *in.Revision, a.Config.Paid())
+	}
 	if err != nil {
 		return err
 	}
 	if !*in.Allowed {
 		a.Hub.CloseBinding(id)
+	}
+	if in.Confirm && in.Replace != "" {
+		a.Hub.CloseBinding(in.Replace)
 	}
 	writeJSON(w, 200, b)
 	return nil

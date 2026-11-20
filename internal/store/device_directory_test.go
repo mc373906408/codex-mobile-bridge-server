@@ -30,7 +30,7 @@ func directory(t *testing.T, s *store.Store, d store.Device) []store.Binding {
 	return items
 }
 
-func TestDirectoryDiscoversEveryPairInEitherLoginOrder(t *testing.T) {
+func TestDirectoryListsComputersWithoutCreatingBindingsInEitherLoginOrder(t *testing.T) {
 	for _, mobileFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "desktop-first", true: "phone-first"}[mobileFirst], func(t *testing.T) {
 			s := testutil.Database(t)
@@ -47,26 +47,21 @@ func TestDirectoryDiscoversEveryPairInEitherLoginOrder(t *testing.T) {
 			m2 := enrollDirectoryDevice(t, s, a, "mobile", "Phone two", 4)
 			other := testutil.Account(t, s, "other-directory")
 			outsider := enrollDirectoryDevice(t, s, other, "mobile", "Outsider", 5)
-			if len(directory(t, s, outsider)) != 0 {
+			ctx := context.Background()
+			if found, err := s.PairingGateways(ctx, outsider); err != nil || len(found) != 0 {
 				t.Fatal("cross-account discovery")
 			}
 			for _, d := range []store.Device{g1, g2, m1, m2} {
 				items := directory(t, s, d)
-				if len(items) != 2 {
-					t.Fatal("not every same-account device was discovered", len(items))
-				}
-				for _, b := range items {
-					if b.Status != "pending" || b.AccessRevision != 0 || b.DeviceName == "" || b.GatewayName == "" {
-						t.Fatal("invalid discovery state")
-					}
-					if _, err := s.Binding(context.Background(), b.ID, d, false); !errors.Is(err, store.ErrDenied) {
-						t.Fatal("directory granted authority")
-					}
+				if len(items) != 0 {
+					t.Fatal("login created a binding", len(items))
 				}
 			}
-			var count int
-			if err := s.Pool.QueryRow(context.Background(), "SELECT count(*) FROM bindings").Scan(&count); err != nil || count != 4 {
-				t.Fatal("directory reads created relationships", count, err)
+			if found, err := s.PairingGateways(ctx, m1); err != nil || len(found) != 2 {
+				t.Fatal("same account computers were not discovered", err)
+			}
+			if _, err := s.StartPairing(ctx, outsider, g1.ID, g1.PublicKey, "", false); !errors.Is(err, store.ErrDenied) {
+				t.Fatal("cross-account pairing succeeded", err)
 			}
 		})
 	}
@@ -77,8 +72,15 @@ func TestDirectoryKeepsOfflineDevicesAndNeverResurrectsRevocations(t *testing.T)
 	a := testutil.Account(t, s, "offline-directory")
 	g := enrollDirectoryDevice(t, s, a, "gateway", "Desktop", 1)
 	m := enrollDirectoryDevice(t, s, a, "mobile", "Phone", 2)
-	b := directory(t, s, m)[0]
 	ctx := context.Background()
+	pending, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.ConfirmPairing(ctx, pending.ID, g, m.PublicKey, 0, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.Pool.Exec(ctx, "UPDATE sessions SET refresh_expires_at=now()-interval '1 year' WHERE id=$1", m.SessionID); err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +111,26 @@ func TestDirectoryKeepsOfflineDevicesAndNeverResurrectsRevocations(t *testing.T)
 	}
 	if _, err := s.Enroll(ctx, p, "mobile", m.ID, "Changed key", append([]byte{9}, make([]byte, 31)...), 16); !errors.Is(err, store.ErrDenied) {
 		t.Fatal("changed installation key inherited identity")
+	}
+}
+
+func TestMobileDirectoryPresenceToleratesPollingGaps(t *testing.T) {
+	s := testutil.Database(t)
+	gateway, mobile, _ := testutil.Devices(t, s)
+	for _, sample := range []struct {
+		age    string
+		online bool
+	}{
+		{"35 seconds", true},
+		{"75 seconds", false},
+	} {
+		if _, err := s.Pool.Exec(context.Background(), "UPDATE installations SET last_seen_at=clock_timestamp()-$2::interval WHERE id=$1", mobile.ID, sample.age); err != nil {
+			t.Fatal(err)
+		}
+		items := directory(t, s, gateway)
+		if len(items) != 1 || items[0].MobileOnline != sample.online {
+			t.Fatalf("wrong presence for report age %s", sample.age)
+		}
 	}
 }
 
@@ -161,7 +183,14 @@ func TestAccessSwitchCancelsOnlyTargetJobsAndRejectsExpiredService(t *testing.T)
 		t.Fatal(err)
 	}
 	m2 := enrollDirectoryDevice(t, s, a, "mobile", "Second phone", 3)
-	b2 := directory(t, s, m2)[0]
+	pending, err := s.StartPairing(ctx, m2, g.ID, g.PublicKey, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := s.ConfirmPairing(ctx, pending.ID, g, m2.PublicKey, 0, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, binding := range []store.Binding{b, b2} {
 		endpoint, _ := security.ID()
 		revision, _ := security.ID()
@@ -192,18 +221,19 @@ func TestAccessSwitchCancelsOnlyTargetJobsAndRejectsExpiredService(t *testing.T)
 	}
 }
 
-func TestConcurrentEnrollmentsAndRepeatsHaveStableDirectoryIDs(t *testing.T) {
+func TestConcurrentPairingRequestsReuseOneBinding(t *testing.T) {
 	s := testutil.Database(t)
 	a := testutil.Account(t, s, "concurrent-directory")
 	g := enrollDirectoryDevice(t, s, a, "gateway", "Desktop", 1)
+	m := enrollDirectoryDevice(t, s, a, "mobile", "Phone", 2)
 	p, _ := testutil.Principal(t, s, a)
 	var wait sync.WaitGroup
 	results := make(chan error, 8)
-	for n := range 8 {
+	for range 8 {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			_, err := s.Enroll(context.Background(), p, "mobile", "", "Phone", append([]byte{byte(n + 2)}, make([]byte, 31)...), 16)
+			_, err := s.StartPairing(context.Background(), m, g.ID, g.PublicKey, "", false)
 			results <- err
 		}()
 	}
@@ -215,8 +245,8 @@ func TestConcurrentEnrollmentsAndRepeatsHaveStableDirectoryIDs(t *testing.T) {
 		}
 	}
 	before := directory(t, s, g)
-	if len(before) != 8 {
-		t.Fatal("concurrent enrollment lost phones")
+	if len(before) != 1 {
+		t.Fatal("concurrent requests created multiple bindings", len(before))
 	}
 	if _, err := s.Enroll(context.Background(), p, "gateway", g.ID, "Renamed desktop", g.PublicKey, 16); err != nil {
 		t.Fatal(err)
@@ -226,6 +256,71 @@ func TestConcurrentEnrollmentsAndRepeatsHaveStableDirectoryIDs(t *testing.T) {
 		if before[n].ID != after[n].ID || after[n].GatewayName != "Renamed desktop" {
 			t.Fatal("repeat enrollment changed relationships")
 		}
+	}
+}
+
+func TestReplacementRevokesOnlyTheSelectedBindingOnApproval(t *testing.T) {
+	s := testutil.Database(t)
+	g, m, old := testutil.Devices(t, s)
+	ctx := context.Background()
+	account, err := s.AccountByLogin(ctx, "devices")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := enrollDirectoryDevice(t, s, account, "gateway", "Unrelated desktop", 3)
+	otherPending, err := s.StartPairing(ctx, m, other.ID, other.PublicKey, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherActive, err := s.ConfirmPairing(ctx, otherPending.ID, other, m.PublicKey, 0, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.StartPairing(ctx, m, g.ID, g.PublicKey, otherActive.ID, false); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("request accepted a binding for another desktop", err)
+	}
+	pending, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, old.ID, false)
+	if err != nil || pending.ID == old.ID || pending.ReplacesBinding != old.ID {
+		t.Fatal("replacement request not tied to old binding", err)
+	}
+	if _, err = s.ConfirmPairing(ctx, pending.ID, g, m.PublicKey, 1, false, old.ID); !errors.Is(err, store.ErrConflict) {
+		t.Fatal("stale confirmation succeeded", err)
+	}
+	if _, err = s.Binding(ctx, old.ID, m, false); err != nil {
+		t.Fatal("request or rejected approval revoked the old binding", err)
+	}
+	active, err := s.ConfirmPairing(ctx, pending.ID, g, m.PublicKey, 0, false, old.ID)
+	if err != nil || active.Status != "active" {
+		t.Fatal("replacement approval failed", err)
+	}
+	if _, err = s.Binding(ctx, old.ID, m, true); !errors.Is(err, store.ErrDenied) {
+		t.Fatal("old authorization survived replacement", err)
+	}
+	if _, err = s.Binding(ctx, otherActive.ID, m, false); err != nil {
+		t.Fatal("another computer lost access", err)
+	}
+}
+
+func TestExpiredPairingCannotRouteOrApproveAndCanBeRenewed(t *testing.T) {
+	s := testutil.Database(t)
+	g, m, old := testutil.Devices(t, s)
+	ctx := context.Background()
+	pending, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, old.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Pool.Exec(ctx, "UPDATE bindings SET pair_expires_at=now()-interval '1 second' WHERE id=$1", pending.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Binding(ctx, pending.ID, m, true); !errors.Is(err, store.ErrDenied) {
+		t.Fatal("expired request still routed", err)
+	}
+	if _, err = s.ConfirmPairing(ctx, pending.ID, g, m.PublicKey, 0, false, old.ID); !errors.Is(err, store.ErrDenied) {
+		t.Fatal("expired request approved", err)
+	}
+	retry, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, old.ID, false)
+	if err != nil || retry.ID == pending.ID {
+		t.Fatal("explicit retry did not renew the pairing", err)
 	}
 }
 

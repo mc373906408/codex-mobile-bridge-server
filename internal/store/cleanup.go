@@ -14,6 +14,9 @@ func (s *Store) Cleanup(ctx context.Context) error {
 		`DELETE FROM refresh_results WHERE old_digest IN (SELECT old_digest FROM refresh_results WHERE expires_at<now() LIMIT 1000)`,
 		`DELETE FROM push_jobs WHERE id IN (SELECT id FROM push_jobs WHERE expires_at<now()-interval '1 day' LIMIT 1000)`,
 		`DELETE FROM push_acks WHERE ctid IN (SELECT ctid FROM push_acks WHERE expires_at<now() LIMIT 1000)`,
+		`DELETE FROM bindings WHERE id IN (SELECT id FROM bindings WHERE approved_at IS NULL
+			AND (status='pending' AND pair_expires_at<now()-interval '1 day' OR status='revoked' AND revoked_at<now()-interval '1 day') LIMIT 1000)
+			AND approved_at IS NULL`,
 		`DELETE FROM mail_outbox WHERE id IN (SELECT id FROM mail_outbox WHERE expires_at<now()-interval '1 day' LIMIT 1000)`,
 		`DELETE FROM email_tokens WHERE digest IN (SELECT digest FROM email_tokens WHERE expires_at<now()-interval '1 day' LIMIT 1000)`,
 		`DELETE FROM registration_challenges WHERE login IN (SELECT login FROM registration_challenges WHERE GREATEST(expires_at,registration_expires_at)<now()-interval '1 day' LIMIT 1000)`,

@@ -53,7 +53,7 @@ func TestAuditTracksDeviceAccessAndConsentWithoutSecretsOrPollingNoise(t *testin
 		counts[action]++
 		data, _ := json.Marshal(details)
 		encoded.Write(data)
-		if action == "binding.access" || action == "push.consent" || action == "device.enroll" || action == "binding.discover" {
+		if action == "binding.access" || action == "push.consent" || action == "device.enroll" || action == "binding.request" {
 			if actor == nil || *actor != g.AccountID || account == nil || *account != g.AccountID || device == nil || session == nil {
 				t.Fatal("device transition lacks actor/account/device/session attribution", action)
 			}
@@ -67,7 +67,7 @@ func TestAuditTracksDeviceAccessAndConsentWithoutSecretsOrPollingNoise(t *testin
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if counts["device.enroll"] != 2 || counts["binding.discover"] != 1 || counts["binding.access"] != 2 || counts["push.consent"] != 2 || counts["session.create"] != 2 {
+	if counts["device.enroll"] != 2 || counts["binding.request"] != 1 || counts["binding.access"] != 2 || counts["push.consent"] != 2 || counts["session.create"] != 2 {
 		t.Fatal("audit has missing transitions or logs no-op polling", counts)
 	}
 	for _, secret := range []string{g.Token, m.Token, input.Token, c.Umeng.MasterSecret, base64.StdEncoding.EncodeToString(g.PublicKey)} {

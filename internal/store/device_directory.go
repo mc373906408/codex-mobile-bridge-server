@@ -8,43 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Enrollment already holds the account lock, so simultaneous logins cannot duplicate pairs.
-func discoverDevices(ctx context.Context, tx pgx.Tx, d Device) error {
-	rows, err := tx.Query(ctx, `INSERT INTO bindings(id,gateway_id,installation_id)
-		SELECT gen_random_uuid(),g.id,i.id FROM gateways g JOIN installations i ON i.account_id=g.account_id
-		WHERE g.account_id=$1 AND g.revoked_at IS NULL AND i.revoked_at IS NULL
-		AND NOT EXISTS (SELECT 1 FROM bindings b WHERE b.gateway_id=g.id AND b.installation_id=i.id) RETURNING id`, d.AccountID)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err = RecordAudit(ctx, tx, deviceAudit(d, "binding.discover", id, nil, map[string]any{"status": "pending", "access_revision": 0})); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 const directoryColumns = `b.id,b.gateway_id,b.installation_id,b.status,g.control_public_key,i.control_public_key,
 	e.revision,COALESCE(b.status='active' AND e.enabled AND e.consent,false),i.name,g.name,b.access_revision,
 	(g.revoked_at IS NOT NULL OR i.revoked_at IS NOT NULL),
-	COALESCE(i.last_seen_at>clock_timestamp()-interval '12 seconds' AND i.revoked_at IS NULL
+	COALESCE(i.last_seen_at>clock_timestamp()-interval '60 seconds' AND i.revoked_at IS NULL
 	AND ms.revoked_at IS NULL AND ms.refresh_expires_at>clock_timestamp(),false),
 	COALESCE(ms.revoked_at IS NULL AND ms.refresh_expires_at>clock_timestamp()
-	AND gs.revoked_at IS NULL AND gs.refresh_expires_at>clock_timestamp(),false)`
+	AND gs.revoked_at IS NULL AND gs.refresh_expires_at>clock_timestamp(),false),COALESCE(b.replaces_binding_id::text,'')`
 
 const directoryJoins = ` FROM bindings b JOIN gateways g ON g.id=b.gateway_id
 	JOIN installations i ON i.id=b.installation_id JOIN sessions ms ON ms.id=i.session_id
@@ -54,21 +24,24 @@ const directoryJoins = ` FROM bindings b JOIN gateways g ON g.id=b.gateway_id
 func scanDirectory(row pgx.Row) (Binding, error) {
 	var b Binding
 	err := row.Scan(&b.ID, &b.GatewayID, &b.InstallationID, &b.Status, &b.GatewayPublicKey, &b.MobilePublicKey,
-		&b.EndpointRevision, &b.PushEnabled, &b.DeviceName, &b.GatewayName, &b.AccessRevision, &b.DeviceRevoked, &b.MobileOnline, &b.SessionsValid)
+		&b.EndpointRevision, &b.PushEnabled, &b.DeviceName, &b.GatewayName, &b.AccessRevision, &b.DeviceRevoked, &b.MobileOnline, &b.SessionsValid, &b.ReplacesBinding)
 	return b, err
 }
 
 // Directory reads retain offline/disabled entries and never create or approve bindings.
 func (s *Store) DeviceBindings(ctx context.Context, d Device) ([]Binding, error) {
 	column := "b.gateway_id"
+	visible := "AND (b.status <> 'revoked' OR b.approved_at IS NOT NULL)"
 	if d.Role == "mobile" {
 		column = "b.installation_id"
+		visible = "AND b.status <> 'revoked' AND g.revoked_at IS NULL"
 	} else if d.Role != "gateway" {
 		return nil, ErrDenied
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT ON (b.gateway_id,b.installation_id) `+directoryColumns+directoryJoins+
-		`WHERE `+column+`=$1 AND g.account_id=$2 AND i.account_id=$2
-		ORDER BY b.gateway_id,b.installation_id,(b.status='revoked'),b.created_at DESC,b.id LIMIT 200`, d.ID, d.AccountID)
+	rows, err := s.Pool.Query(ctx, `SELECT `+directoryColumns+directoryJoins+
+		`WHERE `+column+`=$1 AND g.account_id=$2 AND i.account_id=$2 `+visible+`
+		AND (b.status <> 'pending' OR b.pair_expires_at>clock_timestamp())
+		ORDER BY (b.status='revoked'),b.created_at DESC,b.id LIMIT 200`, d.ID, d.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +99,14 @@ func (s *Store) TouchInstallation(ctx context.Context, d Device) error {
 // Closing always advances the fence. An old opening can never override a close,
 // including when the earlier opening reached the server before the close did.
 func (s *Store) SetBindingAccess(ctx context.Context, id string, d Device, key []byte, allowed bool, expected int64, paid bool) (Binding, error) {
+	return s.changeBindingAccess(ctx, id, d, key, allowed, expected, paid, false, "")
+}
+
+func (s *Store) ConfirmPairing(ctx context.Context, id string, d Device, key []byte, expected int64, paid bool, replace string) (Binding, error) {
+	return s.changeBindingAccess(ctx, id, d, key, true, expected, paid, true, replace)
+}
+
+func (s *Store) changeBindingAccess(ctx context.Context, id string, d Device, key []byte, allowed bool, expected int64, paid bool, confirm bool, replace string) (Binding, error) {
 	if d.Role != "gateway" || expected < 0 {
 		return Binding{}, ErrDenied
 	}
@@ -143,14 +124,16 @@ func (s *Store) SetBindingAccess(ctx context.Context, id string, d Device, key [
 		var status string
 		var revision int64
 		var mobileKey []byte
-		var liveMobile bool
+		var liveMobile, pendingValid bool
+		var requiredReplacement string
 		err = tx.QueryRow(ctx, `SELECT b.status,b.access_revision,i.control_public_key,
-			i.revoked_at IS NULL AND ms.revoked_at IS NULL AND ms.refresh_expires_at>clock_timestamp()
+			i.revoked_at IS NULL AND ms.revoked_at IS NULL AND ms.refresh_expires_at>clock_timestamp(),
+			COALESCE(b.pair_expires_at>clock_timestamp(),false),COALESCE(b.replaces_binding_id::text,'')
 			FROM bindings b JOIN gateways g ON g.id=b.gateway_id JOIN installations i ON i.id=b.installation_id
 			JOIN sessions gs ON gs.id=g.session_id JOIN sessions ms ON ms.id=i.session_id
 			WHERE b.id=$1 AND b.gateway_id=$2 AND g.account_id=$3 AND i.account_id=$3
 			AND g.revoked_at IS NULL AND g.session_id=$4 AND gs.revoked_at IS NULL AND gs.refresh_expires_at>clock_timestamp()
-			FOR UPDATE OF b`, id, d.ID, d.AccountID, d.SessionID).Scan(&status, &revision, &mobileKey, &liveMobile)
+			FOR UPDATE OF b`, id, d.ID, d.AccountID, d.SessionID).Scan(&status, &revision, &mobileKey, &liveMobile, &pendingValid, &requiredReplacement)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrDenied
 		}
@@ -160,15 +143,34 @@ func (s *Store) SetBindingAccess(ctx context.Context, id string, d Device, key [
 		if status == "revoked" || subtle.ConstantTimeCompare(key, mobileKey) != 1 || allowed && !liveMobile {
 			return ErrDenied
 		}
+		if (status == "pending") != confirm || confirm && (!pendingValid || requiredReplacement != "" && requiredReplacement != replace) {
+			return ErrDenied
+		}
 		if expected > revision || allowed && expected != revision {
 			return ErrConflict
+		}
+		if confirm && replace != "" {
+			var replacesHere bool
+			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM bindings old JOIN installations i ON i.id=old.installation_id
+				WHERE old.id=$1 AND old.gateway_id=$2 AND i.account_id=$3 AND old.approved_at IS NOT NULL
+				AND old.status IN ('active','disabled'))`, replace, d.ID, d.AccountID).Scan(&replacesHere)
+			if err != nil {
+				return err
+			}
+			if !replacesHere {
+				return ErrConflict
+			}
+			if err = revokeBindingTx(ctx, tx, Principal{Account: Account{ID: d.AccountID}, SessionID: d.SessionID}, d.AccountID, replace, "replaced_after_pairing"); err != nil {
+				return err
+			}
 		}
 		next := "disabled"
 		if allowed {
 			next = "active"
 		}
 		if _, err = tx.Exec(ctx, `UPDATE bindings SET status=$2,access_revision=access_revision+1,
-			approved_at=CASE WHEN $3 THEN COALESCE(approved_at,clock_timestamp()) ELSE approved_at END WHERE id=$1`, id, next, allowed); err != nil {
+			approved_at=CASE WHEN $3 THEN COALESCE(approved_at,clock_timestamp()) ELSE approved_at END,
+			replaces_binding_id=COALESCE(NULLIF($4,'')::uuid,replaces_binding_id) WHERE id=$1`, id, next, allowed, replace); err != nil {
 			return err
 		}
 		if !allowed {

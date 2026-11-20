@@ -25,6 +25,7 @@ type peer struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	window    time.Time
+	lastRead  time.Time
 	bytes     int
 	closed    map[string]closedRoute
 	retired   []string
@@ -178,6 +179,18 @@ func (h *Hub) GatewayOnline(id string) bool {
 	return p != nil && p.ctx.Err() == nil
 }
 
+func (h *Hub) MobileRecentlyActive(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cutoff := time.Now().Add(-45 * time.Second)
+	for _, p := range h.mobiles {
+		if p.device.ID == id && p.ctx.Err() == nil && p.lastRead.After(cutoff) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b store.Binding, token string) {
 	// Browser E2EE is deliberately not part of v1. Native clients send no Origin.
 	if r.Header.Get("Origin") != "" || r.URL.RawQuery != "" {
@@ -257,6 +270,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b st
 	}
 	h.mu.Lock()
 	p.conn = conn
+	p.lastRead = time.Now()
 	h.mu.Unlock()
 	defer p.conn.CloseNow()
 	p.conn.SetReadLimit(MaxFrame)
@@ -418,8 +432,11 @@ func (h *Hub) forward(sender *peer, f Frame, data []byte) error {
 		return errors.New("peer disconnected")
 	}
 	if h.queue(target, f.ChannelID, data) {
-		if f.Kind == Close && sender.device.Role == "mobile" {
-			sender.cancel()
+		if sender.device.Role == "mobile" {
+			sender.lastRead = time.Now()
+			if f.Kind == Close {
+				sender.cancel()
+			}
 		}
 		return nil
 	}

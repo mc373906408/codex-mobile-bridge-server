@@ -44,12 +44,12 @@ func TestDiscoveredPendingSocketsRouteProofAndDisableOnlyTheTargetPhone(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		items, err := s.DeviceBindings(ctx, m)
-		if err != nil || len(items) != 1 || items[0].Status != "pending" {
-			t.Fatal("enrollment did not discover a pending desktop", err)
+		pending, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, "", false)
+		if err != nil || pending.Status != "pending" {
+			t.Fatal("pairing request failed", err)
 		}
 		phones = append(phones, m)
-		bindings = append(bindings, items[0])
+		bindings = append(bindings, pending)
 	}
 	dial := func(role string, d store.Device, binding string) *websocket.Conn {
 		t.Helper()
@@ -84,6 +84,23 @@ func TestDiscoveredPendingSocketsRouteProofAndDisableOnlyTheTargetPhone(t *testi
 		t.Fatal("wrong pending phone routed")
 	}
 	read(m1)
+	if _, err := s.Pool.Exec(ctx, "UPDATE installations SET last_seen_at=now()-interval '75 seconds' WHERE id=$1", phones[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	readPresence := func() bool {
+		t.Helper()
+		headers := map[string]string{"Authorization": "Bearer " + g.Token}
+		response := webRequest(t, app, "GET", "/v1/gateway/bindings/"+bindings[0].ID, nil, headers)
+		expectStatus(t, response, 200, "")
+		var binding store.Binding
+		if err := json.Unmarshal(response.Body.Bytes(), &binding); err != nil {
+			t.Fatal(err)
+		}
+		return binding.MobileOnline
+	}
+	if !readPresence() {
+		t.Fatal("live mobile relay disappeared after directory presence expired")
+	}
 	m2 := dial("mobile", phones[1], bindings[1].ID)
 	open2 := read(gateway)
 	read(m2)
@@ -94,7 +111,11 @@ func TestDiscoveredPendingSocketsRouteProofAndDisableOnlyTheTargetPhone(t *testi
 	if current, err := s.DirectoryBinding(ctx, bindings[0].ID, g); err != nil || current.Status != "pending" {
 		t.Fatal("socket granted approval", err)
 	}
-	body, _ := json.Marshal(map[string]any{"allowed": false, "expected_revision": 0, "mobile_public_key": base64.StdEncoding.EncodeToString(phones[0].PublicKey)})
+	active, err := s.ConfirmPairing(ctx, bindings[0].ID, g, phones[0].PublicKey, 0, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"allowed": false, "expected_revision": active.AccessRevision, "mobile_public_key": base64.StdEncoding.EncodeToString(phones[0].PublicKey)})
 	request, _ := http.NewRequestWithContext(ctx, "POST", server.URL+"/v1/gateway/bindings/"+bindings[0].ID+"/access", bytes.NewReader(body))
 	request.Header.Set("Authorization", "Bearer "+g.Token)
 	request.Header.Set("Content-Type", "application/json")
@@ -112,6 +133,9 @@ func TestDiscoveredPendingSocketsRouteProofAndDisableOnlyTheTargetPhone(t *testi
 	closed := read(gateway)
 	if closed.Kind != relay.Close || closed.BindingID != bindings[0].ID {
 		t.Fatal("wrong socket closed")
+	}
+	if readPresence() {
+		t.Fatal("closed mobile relay still counted as online")
 	}
 	data, _ := (relay.Frame{Kind: relay.Record, BindingID: bindings[1].ID, ChannelID: open2.ChannelID, Payload: bytes.Repeat([]byte{7}, 32)}).Encode()
 	if err = m2.Write(ctx, websocket.MessageBinary, data); err != nil {
@@ -153,11 +177,11 @@ func TestAdministratorDeviceAndSessionRevocationCloseOnlyTargetSockets(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		items, err := s.DeviceBindings(ctx, m)
-		if err != nil || len(items) != 1 {
-			t.Fatal("fixture discovery failed", err)
+		pending, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, "", false)
+		if err != nil {
+			t.Fatal("fixture pairing request failed", err)
 		}
-		phones, bindings = append(phones, m), append(bindings, items[0])
+		phones, bindings = append(phones, m), append(bindings, pending)
 	}
 	dial := func(role string, d store.Device, binding string) *websocket.Conn {
 		t.Helper()
@@ -241,11 +265,11 @@ func TestCompletedPhoneRequestsKeepGatewayAndOtherPhoneConnected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherBindings, err := s.DeviceBindings(ctx, otherMobile)
-	if err != nil || len(otherBindings) != 1 {
+	otherPending, err := s.StartPairing(ctx, otherMobile, g.ID, g.PublicKey, "", false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	otherBinding, err := s.SetBindingAccess(ctx, otherBindings[0].ID, g, otherMobile.PublicKey, true, otherBindings[0].AccessRevision, false)
+	otherBinding, err := s.ConfirmPairing(ctx, otherPending.ID, g, otherMobile.PublicKey, otherPending.AccessRevision, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

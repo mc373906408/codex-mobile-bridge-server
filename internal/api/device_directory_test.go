@@ -10,7 +10,7 @@ import (
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/testutil"
 )
 
-func TestLoginDiscoversDevicesWithoutAMobilePairingRequest(t *testing.T) {
+func TestDirectoryIsReadOnlyAndPairingRequiresAnExplicitRequest(t *testing.T) {
 	s := testutil.Database(t)
 	c := testutil.Config()
 	a, err := New(c, s)
@@ -35,12 +35,25 @@ func TestLoginDiscoversDevicesWithoutAMobilePairingRequest(t *testing.T) {
 	w := webRequest(t, a, "GET", "/v1/mobile/bindings", nil, mh)
 	expectStatus(t, w, 200, "")
 	var directory struct {
-		Bindings []store.Binding `json:"bindings"`
+		Bindings []store.Binding        `json:"bindings"`
+		Gateways []store.PairingGateway `json:"gateways"`
 	}
-	if err = json.Unmarshal(w.Body.Bytes(), &directory); err != nil || len(directory.Bindings) != 1 {
+	if err = json.Unmarshal(w.Body.Bytes(), &directory); err != nil || len(directory.Bindings) != 0 || len(directory.Gateways) != 1 || directory.Gateways[0].ID != g.ID {
 		t.Fatal("login did not discover the desktop", err)
 	}
-	b := directory.Bindings[0]
+	pair := map[string]string{"gateway_id": g.ID, "gateway_public_key": base64.StdEncoding.EncodeToString(g.PublicKey)}
+	expectStatus(t, webRequest(t, a, "POST", "/v1/mobile/pair", pair, gh), 403, "")
+	w = webRequest(t, a, "POST", "/v1/mobile/pair", pair, mh)
+	expectStatus(t, w, 200, "")
+	var b store.Binding
+	if err = json.Unmarshal(w.Body.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	w = webRequest(t, a, "POST", "/v1/mobile/pair", pair, mh)
+	var repeated store.Binding
+	if err = json.Unmarshal(w.Body.Bytes(), &repeated); err != nil || repeated.ID != b.ID {
+		t.Fatal("retry created another pending request", err)
+	}
 	id := b.ID
 	for _, legacy := range []struct {
 		method, path string
@@ -63,7 +76,10 @@ func TestLoginDiscoversDevicesWithoutAMobilePairingRequest(t *testing.T) {
 	path := "/v1/gateway/bindings/" + id + "/access"
 	in := map[string]any{"allowed": true, "expected_revision": 0, "mobile_public_key": base64.StdEncoding.EncodeToString(m.PublicKey)}
 	expectStatus(t, webRequest(t, a, "POST", path, in, mh), 403, "")
+	expectStatus(t, webRequest(t, a, "POST", path, in, gh), 403, "")
+	in["confirm_pairing"] = true
 	expectStatus(t, webRequest(t, a, "POST", path, in, gh), 200, "")
+	delete(in, "confirm_pairing")
 	expectStatus(t, webRequest(t, a, "POST", path, in, gh), 409, "state_conflict")
 	in["allowed"] = false
 	w = webRequest(t, a, "POST", path, in, gh)

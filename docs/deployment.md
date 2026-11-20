@@ -262,32 +262,29 @@ tap routing or receipt persistence on a device.
 
 ### Same-account discovery and desktop permission
 
-Cloud login/enrollment automatically discovers every desktop on the same server
-and account, regardless of login order. The phone has no pairing-request button
-or computer-selection step. `GET /v1/mobile/bindings` and the gateway directory
-show existing relationships; directory reads neither create bindings nor grant
-authority. Offline, pending and disabled devices remain visible.
+`GET /v1/mobile/bindings` lists the account's `gateways` separately from existing
+`bindings`. Enrollment and reads do not create bindings. An authenticated phone
+can `POST /v1/mobile/pair` for the selected gateway and its public key. Requests
+are pending for ten minutes and concurrent requests for the same pair reuse one
+binding. The gateway locally verifies a QR scan over Noise before confirming via
+its existing access endpoint. `confirm_pairing` is required for pending bindings.
 
-The first connection still requires the desktop to verify encrypted device proof
-and matching safety codes, then explicitly enable the device's default-off
-**Allow Connection** switch. Discovery never opens an approval dialog by itself.
-Closing the switch immediately fences the target phone and cancels its queued or
-leased notification jobs, but preserves verified keys and independent push
-consent. Reopening needs no new phone request. Permanent revocations never revive;
-cloud devices have no phone-side delete, swipe or withdrawal control. Account,
-entitlement and device-session checks remain mandatory before relay access.
+An explicitly selected `replace_binding_id` must belong to the same account and
+gateway. Approval, revocation, push-job cancellation and their audit records
+commit together. The old relay closes after commit. Reversible changes to an
+already approved binding continue to use the existing access switch.
 
-Use desktop/mobile together with this server. Capabilities report
-`pairing_method: desktop_approval`, `device_discovery: account_directory_v1` and
-`binding_access: desktop_switch_v1`; there is no manual-request/QR fallback in the
-updated clients. This prerelease baseline initializes a fresh database using
-`001_current.sql`, including reversible `disabled`, access revisions and the
-current registration and mail ownership constraints. Old development migration
-histories are rejected; there is no upgrade adapter or automatic database reset.
-Create a separate empty development database and reenroll test clients with the
-current sources. The current close/restore and permanent-revocation rules still
-retain identities created by this version. Restart the desktop controller and
-gateway to load the updated local IPC and permission modules.
+Upgrade the server, mobile, and desktop gateway/controller in one maintenance
+window. Capabilities report `pairing_method: desktop_qr_v1`,
+`device_discovery: account_directory_v2`, and `binding_access: desktop_switch_v1`.
+Back up the database and preserve the old executable/image before applying
+`007_explicit_pairing.sql` to a supported current schema. The migration preserves
+approved bindings and revokes only old never-approved pending/disabled rows.
+Do not reset the database or phones. Verify the new capabilities, prior approved
+reconnect and a synthetic first pairing before enabling production traffic.
+The old executable rejects the new migration history; rolling back the image
+alone is not a database rollback. Keep a verified backup and define a maintenance
+window before migrating.
 
 An authenticated phone can withdraw its push endpoint after a binding is closed,
 the desktop logs out or service days expire. The server checks the caller and

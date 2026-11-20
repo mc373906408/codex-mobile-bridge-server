@@ -116,7 +116,7 @@ flowchart LR
 
 ### 3. 自动发现、桌面授权与中继
 
-设备登记在账号锁内为同账号的桌面和手机补齐稳定 `pending` 关系，两个登录顺序都成立；任何既有关系，包括永久撤销记录，都会阻止自动重建该对设备的关系。目录 GET 不创建绑定或授予权限，手机目录 GET 只额外更新 `last_seen_at`。
+原登记补齐 `pending` 关系的方式由[单目标配对](../feature/2026-11-19-explicit-pairing-replacement.md)替代。目录 GET 不创建绑定或授予权限，手机目录 GET 只额外更新 `last_seen_at`。对既有绑定的永久撤销不复活旧 ID。
 
 ```mermaid
 stateDiagram-v2
@@ -145,7 +145,7 @@ WebSocket 使用 `bridge-relay-v1`，拒绝浏览器 Origin 和 URL query。帧�
 
 账号/会话/设备/绑定的显式撤销会调用 Hub 关闭接口；自然到期和未即时关闭的数据库状态变化由 30 秒一次复查发现，单次检查超时为 5 秒。不能承诺所有失效都在同一毫秒生效。控制请求不落持久队列；不确定写入结果的处理仍由客户端协议负责。
 
-`gateway_online` 来自当前进程的连接 map；`mobile_online` 来自最近 12 秒的目录访问及会话有效性，不能表示后台推送可达。手机首页只显示在线云设备是后续展示要求，不要求服务端删除离线身份。数据入口：[device_directory](../../../../internal/store/device_directory.go)、[device API](../../../../internal/api/devices.go)、[Hub](../../../../internal/relay/hub.go)。
+`gateway_online` 来自当前进程的连接 map。`mobile_online` 由[手机在线状态](../bug-fix/2026-11-20-mobile-presence.md)规定，参考近期目录访问、近期中继流量和会话有效性。手机首页的在线筛选由客户端负责，服务端保留离线身份。数据入口：[device_directory](../../../../internal/store/device_directory.go)、[device API](../../../../internal/api/devices.go)、[Hub](../../../../internal/relay/hub.go)。
 
 ### 4. 通知与邮件任务
 

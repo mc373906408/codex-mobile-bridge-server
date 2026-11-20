@@ -54,11 +54,11 @@ func TestAdministratorResetPreservesAccountKeysAndBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bindings, err := s.DeviceBindings(ctx, m)
-	if err != nil || len(bindings) != 1 {
-		t.Fatal("administrator devices were not discovered", err)
+	pending, err := s.StartPairing(ctx, m, g.ID, g.PublicKey, "", false)
+	if err != nil {
+		t.Fatal("administrator pairing request failed", err)
 	}
-	b, err := s.SetBindingAccess(ctx, bindings[0].ID, g, m.PublicKey, true, bindings[0].AccessRevision, false)
+	b, err := s.ConfirmPairing(ctx, pending.ID, g, m.PublicKey, pending.AccessRevision, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

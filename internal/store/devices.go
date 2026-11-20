@@ -35,6 +35,7 @@ type Binding struct {
 	AccessRevision   int64   `json:"access_revision"`
 	GatewayOnline    bool    `json:"gateway_online"`
 	MobileOnline     bool    `json:"mobile_online"`
+	ReplacesBinding  string  `json:"replaces_binding_id,omitempty"`
 	DeviceRevoked    bool    `json:"device_revoked"`
 	SessionsValid    bool    `json:"-"`
 	AccessAllowed    *bool   `json:"access_allowed,omitempty"`
@@ -104,7 +105,7 @@ func (s *Store) Enroll(ctx context.Context, p Principal, role, id, name string, 
 			if err = RecordAudit(ctx, tx, deviceAudit(d, "device.reenroll", d.ID, nil, map[string]any{"role": role})); err != nil {
 				return err
 			}
-			return discoverDevices(ctx, tx, d)
+			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -127,7 +128,7 @@ func (s *Store) Enroll(ctx context.Context, p Principal, role, id, name string, 
 		if err = RecordAudit(ctx, tx, deviceAudit(d, "device.enroll", d.ID, nil, map[string]any{"role": role, "revoked": false})); err != nil {
 			return err
 		}
-		return discoverDevices(ctx, tx, d)
+		return nil
 	})
 	return d, err
 }
@@ -159,7 +160,7 @@ func (s *Store) Binding(ctx context.Context, id string, d Device, allowPending b
 		LEFT JOIN push_endpoints e ON e.binding_id=b.id
 		WHERE b.id=$1 AND g.account_id=$2 AND i.account_id=$2 AND g.revoked_at IS NULL AND i.revoked_at IS NULL
 		AND gs.revoked_at IS NULL AND ms.revoked_at IS NULL AND gs.refresh_expires_at>now() AND ms.refresh_expires_at>now()
-		AND (b.status='active' OR ($3 AND b.status='pending'))`, id, d.AccountID, allowPending).Scan(
+		AND (b.status='active' OR ($3 AND b.status='pending' AND b.pair_expires_at>clock_timestamp()))`, id, d.AccountID, allowPending).Scan(
 		&b.ID, &b.GatewayID, &b.InstallationID, &b.Status, &b.GatewayPublicKey, &b.MobilePublicKey, &b.EndpointRevision, &b.PushEnabled, &b.DeviceName, &b.GatewayName, &b.AccessRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrDenied
