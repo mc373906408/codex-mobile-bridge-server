@@ -53,6 +53,7 @@ type Endpoint struct {
 	ID         string `json:"id"`
 	Revision   string `json:"revision"`
 	Registered bool   `json:"registered"`
+	Changed    bool   `json:"-"`
 }
 
 var umengToken = regexp.MustCompile(`^[A-Za-z0-9_-]{20,256}$`)
@@ -91,6 +92,7 @@ func (s *Store) RegisterEndpoint(ctx context.Context, d Device, in EndpointInput
 			}
 			_, err = tx.Exec(ctx, "UPDATE push_jobs SET status='cancelled' WHERE binding_id=$1 AND status IN ('queued','leased')", in.BindingID)
 			if err == nil && (beforeEnabled || beforeConsent) {
+				out.Changed = true
 				err = RecordAudit(ctx, tx, deviceAudit(d, "push.consent", in.BindingID,
 					map[string]any{"enabled": beforeEnabled, "consent": beforeConsent}, map[string]any{"enabled": false, "consent": false}))
 			}
@@ -163,6 +165,7 @@ func (s *Store) RegisterEndpoint(ctx context.Context, d Device, in EndpointInput
 		if err != nil {
 			return err
 		}
+		out.Changed = true
 		return RecordAudit(ctx, tx, deviceAudit(d, "push.consent", in.BindingID,
 			map[string]any{"enabled": oldEnabled, "consent": oldConsent, "revision": oldRevision},
 			map[string]any{"enabled": true, "consent": true, "revision": out.Revision}))

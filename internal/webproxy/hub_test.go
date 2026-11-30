@@ -321,10 +321,19 @@ func TestProxyLiveStreamsCancelRevocationAndUnknownWrites(t *testing.T) {
 	}
 	// Streaming flush reaches the caller before end; cancelling closes only that request.
 	requestCtx, stop := context.WithCancel(ctx)
-	req, _ := http.NewRequestWithContext(requestCtx, "GET", server.URL+"/proxy/events", nil)
+	subs := `{"specs":[{"kind":"clients"},{"kind":"notifications"}]}`
+	req, _ := http.NewRequestWithContext(requestCtx, http.MethodPost, server.URL+"/proxy/api/cloud/events", strings.NewReader(subs))
+	req.Header.Set("Content-Type", "application/json")
 	response := make(chan *http.Response, 1)
 	go func() { r, _ := http.DefaultClient.Do(req); response <- r }()
 	live := next("request")
+	if live.Path != "/api/cloud/events" || live.Method != http.MethodPost || live.Length != len(subs) {
+		t.Fatal("subscription scope was changed", live)
+	}
+	send(Message{Kind: "credit", ID: live.ID, Count: 1})
+	if string(next("data").Data) != subs {
+		t.Fatal("subscription body was changed")
+	}
 	next("request_end")
 	send(Message{Kind: "response_start", ID: live.ID, Status: 200, Headers: map[string]string{"Content-Type": "text/event-stream"}})
 	next("credit")

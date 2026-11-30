@@ -179,7 +179,7 @@ func (a *Server) mobileBindings(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err = a.Store.TouchInstallation(r.Context(), d); err != nil {
+	if err = a.Hub.TouchInstallation(r.Context(), d); err != nil {
 		return err
 	}
 	items, err := a.Store.DeviceBindings(r.Context(), d)
@@ -408,6 +408,9 @@ func (a *Server) endpoint(w http.ResponseWriter, r *http.Request) error {
 	result, err := a.Store.RegisterEndpoint(r.Context(), d, in, a.Config)
 	if err != nil {
 		return err
+	}
+	if result.Changed {
+		a.Hub.GatewayDirectoryChanged(d.AccountID)
 	}
 	writeJSON(w, 200, result)
 	return nil

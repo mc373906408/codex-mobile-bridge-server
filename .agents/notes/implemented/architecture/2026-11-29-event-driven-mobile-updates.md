@@ -14,6 +14,8 @@ Status: implemented
 
 订阅先登记再复查身份，账号、会话或设备撤销会取消连接。每 30 秒复查设备、资格和在线租约并发送 Ping；资格期限会缩短下一次复查等待。配对请求和桌面会话到期使用最近期限定时失效，避免为等待到期反复读取完整目录。查询、写入与 Ping 均有超时，Hub 关闭清理所有订阅。
 
+桌面网关通过 `X-Bridge-Events: directory-v1` 在已有 `/v1/ws/gateway` 订阅本账号的 `{"kind":"directory_changed"}`。该队列只保留一个待发送通知，文本与既有二进制记录和 `access_changed` 分开；不为桌面占用额外 WebSocket。配对、撤销、在线变化和推送端点实际变更触发失效，重复注册和在线租约续期不主动发信号。最近配对、手机会话及在线租约到期由定时器发出变化；[手机在线语义](../bug-fix/2026-11-20-mobile-presence.md)的 60 秒租约与 45 秒中继活跃窗口保持不变。该扩展使用现有数据，无迁移。
+
 生产部署只替换服务端镜像，沿用原有 Nginx、PostgreSQL、P2P、证书、凭据和 1024 连接预算，不新增数据库迁移。200 人容量与公网带宽仍需独立压测。
 
 ## 当场审计
@@ -32,6 +34,10 @@ Status: implemented
 ## Testing
 
 隔离的 PostgreSQL 18 回环测试库运行 `go test -race ./internal/relay ./internal/api ./internal/store`，三个包通过，`go vet ./...` 通过。新增目录回归验证真实 WebSocket 初始失效、账号隔离、空闲无事件、配对到期、桌面会话到期和撤销断开；Hub 单测验证 1000 次失效合并为一个待处理信号、关闭取消及目录与两类中继共用连接预算。末次新增到期和容量断言后定向 race 回归通过，日志在 `/tmp/bridge-events-go.log`、`/tmp/bridge-directory-final.log`。
+
+桌面扩展的 Go race 三包通过；真实网关 WebSocket 用例连续三次核对账号隔离、在线到期、推送端点幂等更新以及同一连接内文本信号与二进制转发共存。日志在 `/tmp/bridge-desktop-events-go-final.log` 与 `/tmp/bridge-desktop-events-go-protocol.log`。桌面扩展仅通过源码验证，尚未部署。
+
+统一订阅的云网页请求沿用现有 Web 反代。`internal/webproxy/hub_test.go` 使用真实 WebSocket 验证带 JSON 订阅条件的 POST 能持续转发 SSE，响应未结束时浏览器可读，取消只影响对应逻辑流。隔离 PostgreSQL 上 `relay`、`api`、`store`、`webproxy` 的竞态测试通过，`go vet ./...` 通过。
 
 2026-11-29 23:05（北京时间），`124.70.177.254` 通过 XTerminal 切换为 `bridge-server:events-20261129-0ef1f354e217`。切换前加密备份在隔离 PostgreSQL 恢复成功，新程序通过恢复库健康检查，7 条迁移与生产一致。切换后运行二进制摘要与构建快照一致，10 张受保护表的记录数与摘要一致（手机表不比较动态在线时间），Nginx、数据库、P2P 容器的身份和启动时间未变。公网 TLS 下 `/readyz` 返回 200，能力接口声明 `bridge-directory-v1`，无凭据的升级请求返回 401，查询参数返回 400。旧镜像、Compose、回退脚本和证据保留在服务器部署目录；本地构建与交付清单在 `.tmp/event-deploy-20261129/`。
 

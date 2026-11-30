@@ -22,6 +22,12 @@ func (h *Hub) DirectoryChanged(account string) {
 	h.directoryChangedLocked(account)
 }
 
+func (h *Hub) GatewayDirectoryChanged(account string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.gatewayDirectoryChangedLocked(account)
+}
+
 func (h *Hub) directoryChangedLocked(account string) {
 	for p := range h.directories {
 		if p.device.AccountID == account {
@@ -29,6 +35,67 @@ func (h *Hub) directoryChangedLocked(account string) {
 			case p.changed <- struct{}{}:
 			default:
 			}
+		}
+	}
+	h.gatewayDirectoryChangedLocked(account)
+}
+
+func (h *Hub) gatewayDirectoryChangedLocked(account string) {
+	for _, p := range h.gateways {
+		if p.device.AccountID == account && p.directory != nil {
+			select {
+			case p.directory <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func (h *Hub) TouchInstallation(ctx context.Context, d store.Device) error {
+	online, err := h.store.TouchInstallation(ctx, d)
+	if err == nil && online {
+		h.GatewayDirectoryChanged(d.AccountID)
+	}
+	return err
+}
+
+func (h *Hub) watchGatewayDirectory(p *peer) {
+	var previous *time.Time
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	var deadline <-chan time.Time
+	for {
+		changed := false
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-p.directory:
+			changed = true
+		case <-deadline:
+		}
+		lookup, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+		now, wait, expired, err := h.store.GatewayDirectoryDeadline(lookup, p.device, previous)
+		cancel()
+		if err != nil {
+			wait = 5 * time.Second
+		} else {
+			previous = &now
+		}
+		if changed || expired {
+			write, finish := context.WithTimeout(p.ctx, 5*time.Second)
+			err = p.conn.Write(write, websocket.MessageText, []byte(`{"kind":"directory_changed"}`))
+			finish()
+			if err != nil {
+				p.cancel()
+				return
+			}
+		}
+		timer.Stop()
+		deadline = nil
+		if wait > 0 {
+			timer.Reset(wait)
+			deadline = timer.C
 		}
 	}
 }
@@ -121,7 +188,7 @@ func (h *Hub) ServeDirectory(w http.ResponseWriter, r *http.Request, d store.Dev
 			check, done := context.WithTimeout(ctx, 5*time.Second)
 			_, err := h.store.Device(check, token, "mobile")
 			if err == nil {
-				err = h.store.TouchInstallation(check, d)
+				err = h.TouchInstallation(check, d)
 			}
 			var e store.Entitlement
 			if err == nil {
