@@ -87,13 +87,19 @@ func (s *Store) AccountBindings(ctx context.Context, accountID string) ([]Bindin
 	return items, rows.Err()
 }
 
-func (s *Store) TouchInstallation(ctx context.Context, d Device) error {
+func (s *Store) TouchInstallation(ctx context.Context, d Device) (becameOnline bool, err error) {
 	if d.Role != "mobile" {
-		return ErrDenied
+		return false, ErrDenied
 	}
-	_, err := s.Pool.Exec(ctx, `UPDATE installations SET last_seen_at=clock_timestamp()
-		WHERE id=$1 AND account_id=$2 AND session_id=$3 AND revoked_at IS NULL`, d.ID, d.AccountID, d.SessionID)
-	return err
+	err = s.Pool.QueryRow(ctx, `WITH previous AS (
+		SELECT id, COALESCE(last_seen_at>clock_timestamp()-interval '60 seconds',false) AS online
+		FROM installations WHERE id=$1 AND account_id=$2 AND session_id=$3 AND revoked_at IS NULL FOR UPDATE
+	) UPDATE installations i SET last_seen_at=clock_timestamp() FROM previous p WHERE i.id=p.id
+	RETURNING NOT p.online`, d.ID, d.AccountID, d.SessionID).Scan(&becameOnline)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrDenied
+	}
+	return becameOnline, err
 }
 
 // Closing always advances the fence. An old opening can never override a close,

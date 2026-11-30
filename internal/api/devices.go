@@ -26,6 +26,7 @@ func (a *Server) deviceRoutes() {
 	a.handle("DELETE /v1/bindings/{id}", a.revokeBinding)
 	a.handle("GET /v1/ws/gateway", a.gatewaySocket)
 	a.handle("GET /v1/ws/mobile", a.mobileSocket)
+	a.handle("GET /v1/ws/directory", a.directorySocket)
 	a.handle("POST /v1/push/endpoints", a.endpoint)
 	a.handle("POST /v1/push/jobs", a.pushJob)
 	a.handle("POST /v1/push/ack", a.ack)
@@ -68,6 +69,7 @@ func (a *Server) enroll(w http.ResponseWriter, r *http.Request, role string) err
 		return err
 	}
 	a.Hub.CloseDevice(d.ID)
+	a.Hub.DirectoryChanged(p.ID)
 	writeJSON(w, 200, d)
 	return nil
 }
@@ -114,6 +116,7 @@ func (a *Server) revokeDevice(w http.ResponseWriter, r *http.Request, table stri
 		return err
 	}
 	a.Hub.CloseDevice(id)
+	a.Hub.DirectoryChanged(p.ID)
 	writeJSON(w, 200, map[string]bool{"revoked": true})
 	return nil
 }
@@ -176,7 +179,7 @@ func (a *Server) mobileBindings(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err = a.Store.TouchInstallation(r.Context(), d); err != nil {
+	if err = a.Hub.TouchInstallation(r.Context(), d); err != nil {
 		return err
 	}
 	items, err := a.Store.DeviceBindings(r.Context(), d)
@@ -246,6 +249,7 @@ func (a *Server) startPairing(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	a.Hub.DirectoryChanged(d.AccountID)
 	binding.GatewayOnline = a.Hub.GatewayOnline(binding.GatewayID)
 	writeJSON(w, 200, binding)
 	return nil
@@ -326,6 +330,7 @@ func (a *Server) bindingAccess(w http.ResponseWriter, r *http.Request) error {
 	if in.Confirm && in.Replace != "" {
 		a.Hub.CloseBinding(in.Replace)
 	}
+	a.Hub.DirectoryChanged(d.AccountID)
 	writeJSON(w, 200, b)
 	return nil
 }
@@ -360,6 +365,7 @@ func (a *Server) revokeBinding(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	a.Hub.CloseBinding(id)
+	a.Hub.DirectoryChanged(p.ID)
 	writeJSON(w, 200, map[string]bool{"revoked": true})
 	return nil
 }
@@ -402,6 +408,9 @@ func (a *Server) endpoint(w http.ResponseWriter, r *http.Request) error {
 	result, err := a.Store.RegisterEndpoint(r.Context(), d, in, a.Config)
 	if err != nil {
 		return err
+	}
+	if result.Changed {
+		a.Hub.GatewayDirectoryChanged(d.AccountID)
 	}
 	writeJSON(w, 200, result)
 	return nil

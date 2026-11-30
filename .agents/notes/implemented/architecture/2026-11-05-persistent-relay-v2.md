@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+[云目录事件](2026-11-29-event-driven-mobile-updates.md)增加按安装身份订阅的控制 WebSocket，并与中继共用既有连接预算；加密数据中继规则不变。
+
 [云账号 Web](../feature/2026-11-07-cloud-web-proxy.md) 的 HTTPS 明文代理使用独立 Web 通道，不改变本篇手机密文协议与批准边界。
 
 可选直连、服务端主动授权信令及云离线延迟撤销见 [EasyTier P2P](2026-11-06-easytier-p2p.md)；本篇的中继资格复查与关闭仍有效。

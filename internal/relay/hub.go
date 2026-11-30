@@ -35,6 +35,8 @@ type peer struct {
 	wake      chan struct{}
 	nextWrite map[string]time.Time
 	signals   chan []byte
+	directory chan struct{}
+	presence  *time.Timer
 }
 
 const closedRouteLimit = 128
@@ -46,22 +48,28 @@ type closedRoute struct {
 }
 
 type Hub struct {
-	Web      *webproxy.Hub
-	mu       sync.Mutex
-	gateways map[string]*peer
-	mobiles  map[string]*peer
-	store    *store.Store
-	config   config.Config
+	Web         *webproxy.Hub
+	mu          sync.Mutex
+	gateways    map[string]*peer
+	mobiles     map[string]*peer
+	directories map[*directoryPeer]struct{}
+	store       *store.Store
+	config      config.Config
 }
 
 func New(s *store.Store, c config.Config) *Hub {
-	return &Hub{Web: webproxy.New(s, c), gateways: make(map[string]*peer), mobiles: make(map[string]*peer), store: s, config: c}
+	return &Hub{Web: webproxy.New(s, c), gateways: make(map[string]*peer), mobiles: make(map[string]*peer), directories: make(map[*directoryPeer]struct{}), store: s, config: c}
 }
 
 func (h *Hub) CloseAccount(id string) {
 	h.Web.CloseAccount(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for p := range h.directories {
+		if p.device.AccountID == id {
+			p.cancel()
+		}
+	}
 	for _, p := range h.gateways {
 		if p.device.AccountID == id {
 			h.signalClose(p, "", "account_changed")
@@ -77,6 +85,11 @@ func (h *Hub) CloseSession(id string) {
 	h.Web.CloseSession(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for p := range h.directories {
+		if p.device.SessionID == id {
+			p.cancel()
+		}
+	}
 	for _, p := range h.gateways {
 		if p.device.SessionID == id {
 			h.signalClose(p, "", "session_changed")
@@ -93,6 +106,11 @@ func (h *Hub) CloseDevice(id string) {
 	h.Web.CloseDevice(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for p := range h.directories {
+		if p.device.ID == id {
+			p.cancel()
+		}
+	}
 	for _, p := range h.gateways {
 		if p.device.ID == id {
 			h.signalClose(p, "", "device_changed")
@@ -159,6 +177,9 @@ func (h *Hub) Shutdown() {
 	h.Web.Shutdown()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for p := range h.directories {
+		p.cancel()
+	}
 	for _, p := range h.gateways {
 		p.cancel()
 	}
@@ -176,19 +197,36 @@ func (h *Hub) GatewayOnline(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	p := h.gateways[id]
-	return p != nil && p.ctx.Err() == nil
+	return p != nil && p.conn != nil && p.ctx.Err() == nil
 }
+
+const mobileActiveFor = 45 * time.Second
 
 func (h *Hub) MobileRecentlyActive(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	cutoff := time.Now().Add(-45 * time.Second)
+	cutoff := time.Now().Add(-mobileActiveFor)
 	for _, p := range h.mobiles {
 		if p.device.ID == id && p.ctx.Err() == nil && p.lastRead.After(cutoff) {
 			return true
 		}
 	}
 	return false
+}
+
+func (h *Hub) armMobilePresence(p *peer) {
+	p.presence = time.AfterFunc(mobileActiveFor, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if p.ctx.Err() != nil {
+			return
+		}
+		if remaining := mobileActiveFor - time.Since(p.lastRead); remaining > 0 {
+			p.presence.Reset(remaining)
+		} else {
+			h.gatewayDirectoryChangedLocked(p.device.AccountID)
+		}
+	})
 }
 
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b store.Binding, token string) {
@@ -212,6 +250,9 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b st
 	if r.Header.Get("X-Bridge-Control") == "access-v1" {
 		p.signals = make(chan []byte, 16)
 	}
+	if d.Role == "gateway" && r.Header.Get("X-Bridge-Events") == "directory-v1" {
+		p.directory = make(chan struct{}, 1)
+	}
 	started := time.Now()
 	reason := "transport_closed"
 	defer func() {
@@ -219,7 +260,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b st
 	}()
 	defer cancel()
 	h.mu.Lock()
-	if len(h.gateways)+len(h.mobiles) >= h.config.MaxConnections {
+	if len(h.gateways)+len(h.mobiles)+len(h.directories) >= h.config.MaxConnections {
 		h.mu.Unlock()
 		http.Error(w, "capacity reached", 429)
 		return
@@ -271,6 +312,12 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b st
 	h.mu.Lock()
 	p.conn = conn
 	p.lastRead = time.Now()
+	if d.Role == "gateway" {
+		h.directoryChangedLocked(d.AccountID)
+	} else {
+		h.gatewayDirectoryChangedLocked(d.AccountID)
+		h.armMobilePresence(p)
+	}
 	h.mu.Unlock()
 	defer p.conn.CloseNow()
 	p.conn.SetReadLimit(MaxFrame)
@@ -289,6 +336,10 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b st
 	workers.Add(2)
 	go func() { defer workers.Done(); h.write(p) }()
 	go func() { defer workers.Done(); h.review(p, token) }()
+	if p.directory != nil {
+		workers.Add(1)
+		go func() { defer workers.Done(); h.watchGatewayDirectory(p) }()
+	}
 	defer func() { cancel(); workers.Wait() }()
 	for {
 		kind, data, err := p.conn.Read(ctx)
@@ -433,7 +484,12 @@ func (h *Hub) forward(sender *peer, f Frame, data []byte) error {
 	}
 	if h.queue(target, f.ChannelID, data) {
 		if sender.device.Role == "mobile" {
+			resumed := time.Since(sender.lastRead) >= mobileActiveFor
 			sender.lastRead = time.Now()
+			if resumed && sender.presence != nil {
+				sender.presence.Reset(mobileActiveFor)
+				h.gatewayDirectoryChangedLocked(sender.device.AccountID)
+			}
 			if f.Kind == Close {
 				sender.cancel()
 			}
@@ -622,6 +678,7 @@ func (h *Hub) remove(p *peer) {
 	if p.device.Role == "gateway" {
 		if h.gateways[p.device.ID] == p {
 			delete(h.gateways, p.device.ID)
+			h.directoryChangedLocked(p.device.AccountID)
 		}
 		for _, m := range h.mobiles {
 			if m.binding.GatewayID == p.device.ID {
@@ -629,6 +686,10 @@ func (h *Hub) remove(p *peer) {
 			}
 		}
 	} else {
+		if p.presence != nil {
+			p.presence.Stop()
+			h.gatewayDirectoryChangedLocked(p.device.AccountID)
+		}
 		delete(h.mobiles, p.channel)
 		if g := h.gateways[p.binding.GatewayID]; g != nil && g == p.gateway {
 			g.rememberClosed(p.channel, p.binding.ID)

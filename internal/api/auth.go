@@ -111,6 +111,7 @@ func (a *Server) logout(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	a.Hub.CloseSession(p.SessionID)
+	a.Hub.DirectoryChanged(p.ID)
 	http.SetCookie(w, &http.Cookie{Name: a.cookieName(), Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !a.Config.Development, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, 200, map[string]bool{"logged_out": true})
 	return nil
@@ -254,6 +255,7 @@ func (a *Server) redeem(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	a.Hub.DirectoryChanged(p.ID)
 	writeJSON(w, 200, result)
 	return nil
 }
@@ -296,6 +298,7 @@ func (a *Server) revokeSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	a.Hub.CloseSession(id)
+	a.Hub.DirectoryChanged(p.ID)
 	writeJSON(w, 200, map[string]bool{"revoked": true})
 	return nil
 }
