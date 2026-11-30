@@ -427,7 +427,7 @@ func (a *Server) capabilities(w http.ResponseWriter, r *http.Request) error {
 		"password_reset": a.Config.MailEnabled(), "entitlement_required": a.Config.Paid(), "relay_protocols": []int{2},
 		"control_noise": "Noise_KK_25519_ChaChaPoly_BLAKE2s", "preview_noise": "Noise_K_25519_ChaChaPoly_BLAKE2s",
 		"pairing_method":   "desktop_qr_v1",
-		"device_discovery": "account_directory_v2", "binding_access": "desktop_switch_v1",
+		"directory_events": "bridge-directory-v1", "device_discovery": "account_directory_v2", "binding_access": "desktop_switch_v1",
 		"p2p":  map[string]any{"protocol": "easytier-v1", "enabled": len(a.Config.P2PBootstrap) > 0, "bootstrap": a.Config.P2PBootstrap},
 		"push": map[string]any{"umeng": a.Config.UmengEnabled(), "apns": a.Config.APNSEnabled(), "umeng_app_id": a.Config.Umeng.AppKey, "apns_app_id": a.Config.APNS.Topic}})
 	return nil

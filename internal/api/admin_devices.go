@@ -82,6 +82,7 @@ func (a *Server) adminRevokeResource(w http.ResponseWriter, r *http.Request, kin
 	case "session":
 		a.Hub.CloseSession(id)
 	}
+	a.Hub.DirectoryChanged(account)
 	writeJSON(w, 200, map[string]bool{"revoked": true})
 	return nil
 }
