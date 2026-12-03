@@ -1,5 +1,4 @@
-# Opt-in domain layout, for an approved site on standard HTTP/HTTPS ports.
-# Existing custom TLS / 8787 deployments must preserve their active configuration.
+# Official domain layout on HTTPS 443, with an externally provisioned SAN certificate.
 services:
   server:
     environment:
@@ -11,8 +10,8 @@ services:
       BRIDGE_ADMIN_DOMAIN: ${BRIDGE_ADMIN_DOMAIN:?Set BRIDGE_ADMIN_DOMAIN}
       PERSONAL_SITE_DOMAIN: ${PERSONAL_SITE_DOMAIN:?Set PERSONAL_SITE_DOMAIN}
       PERSONAL_SITE_APEX: ${PERSONAL_SITE_APEX:?Set PERSONAL_SITE_APEX}
-    ports:
-      - '80:80'
+    ports: !override
+      - '443:443'
     volumes:
-      - ./deploy/Caddyfile.personal-site:/etc/caddy/Caddyfile:ro
+      - ./deploy/nginx/personal-site.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${PERSONAL_SITE_ROOT:?Set PERSONAL_SITE_ROOT to a prepared static directory}:/srv/personal-log:ro

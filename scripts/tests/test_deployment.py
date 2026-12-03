@@ -1,7 +1,9 @@
 import base64
+import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -98,7 +100,7 @@ class DeploymentContractTests(unittest.TestCase):
     def test_compose_secrets_are_granted_only_to_the_required_services(self):
         compose = (init_deployment.ROOT / "compose.yaml").read_text()
         self.assertEqual(set(re.findall(r"    file: \./\.local/secrets/(\w+)", compose)), set(init_deployment.NAMES))
-        server = compose.split("  server:\n", 1)[1].split("  https:\n", 1)[0]
+        server = compose.split("\n  server:\n", 1)[1].split("\n  vnts:\n", 1)[0]
         https = compose.split("  https:\n", 1)[1].split("\nsecrets:\n", 1)[0]
         self.assertNotIn("database_admin_password", server)
         self.assertNotIn("ports:", server)
@@ -114,11 +116,68 @@ class DeploymentContractTests(unittest.TestCase):
         root = init_deployment.ROOT
         compose = (root / "compose.yaml").read_text()
         self.assertNotIn("'80:80'", compose)
-        self.assertIn("'443:443'", compose)
-        caddy = (root / "deploy/Caddyfile").read_text()
-        self.assertIn("auto_https disable_redirects", caddy)
-        self.assertIn("https://{$BRIDGE_DOMAIN}", caddy)
-        self.assertIn("disable_http_challenge", caddy)
+        self.assertIn("'${BRIDGE_HTTPS_PORT:-443}:443'", compose)
+        self.assertIn("image: nginx:", compose)
+        proxy = (root / "deploy/nginx/snippets/proxy.conf").read_text()
+        self.assertIn("proxy_set_header Host $http_host;", proxy)
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", proxy)
+        self.assertIn("proxy_set_header X-Forwarded-Proto https;", proxy)
+        self.assertNotIn("proxy_set_header Origin", proxy)
+
+
+@unittest.skipUnless(os.environ.get("BRIDGE_TEST_COMPOSE"), "set BRIDGE_TEST_COMPOSE to a Docker Compose binary")
+class ComposeIngressTests(unittest.TestCase):
+    def config(self, *overlays, **variables):
+        root = init_deployment.ROOT
+        command = [os.environ["BRIDGE_TEST_COMPOSE"]]
+        if Path(command[0]).name == "docker":
+            command.append("compose")
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith(("BRIDGE_", "PERSONAL_SITE_", "SMTP_", "COMPOSE_"))}
+        env.update(BRIDGE_DOMAIN="relay.example.test", **variables)
+        files = ("compose.yaml", *(f"deploy/compose.{name}.yaml" for name in overlays))
+        command += ["--env-file", os.devnull, *(arg for file in files for arg in ("-f", file)), "config", "--format", "json"]
+        output = subprocess.check_output(command, text=True, cwd=root, env=env, timeout=15)
+        return json.loads(output)["services"]
+
+    def test_bootstrap_binds_only_http_without_backend(self):
+        services = self.config("acme-bootstrap")
+        self.assertEqual(self.public_ports(services), {("https", 80, 80, "tcp")})
+        self.assertFalse(services["https"].get("depends_on"))
+        templates = [mount for mount in services["https"]["volumes"] if mount["target"].endswith("default.conf.template")]
+        self.assertEqual([Path(mount["source"]).name for mount in templates], ["acme-http.conf.template"])
+
+    def test_selfhost_preserves_existing_origins_and_ports(self):
+        defaults = self.config()
+        self.assertEqual(self.public_ports(defaults), {("https", 443, 443, "tcp")})
+        services = self.config("web", "acme-http", BRIDGE_HTTPS_PORT="8443", BRIDGE_WEB_HTTPS_PORT="9443",
+                               BRIDGE_ORIGIN="https://relay.example.test:8443", BRIDGE_WEB_DOMAIN="web.example.test")
+        self.assertEqual(self.public_ports(services), {("https", 80, 80, "tcp"), ("https", 8443, 443, "tcp"),
+                                                      ("https", 9443, 443, "tcp")})
+        settings = services["server"]["environment"]
+        self.assertEqual(settings["BRIDGE_ORIGIN"], "https://relay.example.test:8443")
+        self.assertEqual(settings["BRIDGE_WEB_ORIGIN"], "https://web.example.test:9443")
+        self.assertEqual(settings["BRIDGE_VNT_TARGET"], "wss://vnts:29872")
+
+    def test_official_has_only_one_public_port(self):
+        services = self.config("hosted", "personal-site", BRIDGE_HTTPS_PORT="8787",
+                               BRIDGE_ADMIN_DOMAIN="admin.example.test", PERSONAL_SITE_APEX="example.test",
+                               PERSONAL_SITE_DOMAIN="www.example.test", PERSONAL_SITE_ROOT="./site/personal-log",
+                               SMTP_ADDRESS="smtp.example.test:587", SMTP_HOST="smtp.example.test", SMTP_FROM="relay@example.test")
+        self.assertEqual(self.public_ports(services), {("https", 443, 443, "tcp")})
+        settings = services["server"]["environment"]
+        self.assertEqual(settings["BRIDGE_MODE"], "hosted")
+        self.assertEqual(settings["BRIDGE_ORIGIN"], "https://relay.example.test")
+        self.assertEqual(settings["BRIDGE_WEB_ORIGIN"], settings["BRIDGE_ORIGIN"])
+        self.assertEqual(settings["BRIDGE_ADMIN_ORIGIN"], "https://admin.example.test")
+        self.assertEqual(settings["BRIDGE_VNT_TARGET"], "wss://vnts:29872")
+        self.assertEqual(set(services["vnts"]["networks"]), {"transport"})
+        self.assertEqual({entry["source"] for entry in services["vnts"]["secrets"]}, {"vnts_certificate", "vnts_key"})
+
+    @staticmethod
+    def public_ports(services):
+        return {(name, int(port["published"]), int(port["target"]), port.get("protocol", "tcp"))
+                for name, service in services.items() for port in service.get("ports", ())}
 
 
 if __name__ == "__main__":

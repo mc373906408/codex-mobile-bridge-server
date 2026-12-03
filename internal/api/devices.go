@@ -5,10 +5,13 @@ import (
 	"time"
 
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/push"
+	"github.com/mc373906408/codex-mobile-bridge-server/internal/relay"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/store"
 )
 
 func (a *Server) deviceRoutes() {
+	a.handle("POST /v1/transport/{role}/{id}", a.transportSession)
+	a.handle("GET /v1/transport/connect", a.transportConnect)
 	a.handle("GET /v1/gateways", a.gateways)
 	a.handle("POST /v1/gateways/enroll", func(w http.ResponseWriter, r *http.Request) error { return a.enroll(w, r, "gateway") })
 	a.handle("POST /v1/installations/enroll", func(w http.ResponseWriter, r *http.Request) error { return a.enroll(w, r, "mobile") })
@@ -21,8 +24,8 @@ func (a *Server) deviceRoutes() {
 	a.handle("GET /v1/gateway/bindings/{id}", a.gatewayBinding)
 	a.handle("POST /v1/gateway/bindings/{id}/access", a.bindingAccess)
 	a.handle("GET /v1/bindings/{id}", a.mobileBinding)
-	a.handle("GET /v1/gateway/bindings/{id}/p2p", a.p2pBinding)
-	a.handle("GET /v1/p2p/bootstrap", a.p2pBootstrap)
+	a.handle("GET /v1/gateway/bindings/{id}/p2p", protocolUpgrade)
+	a.handle("GET /v1/p2p/bootstrap", protocolUpgrade)
 	a.handle("DELETE /v1/bindings/{id}", a.revokeBinding)
 	a.handle("GET /v1/ws/gateway", a.gatewaySocket)
 	a.handle("GET /v1/ws/mobile", a.mobileSocket)
@@ -255,30 +258,8 @@ func (a *Server) startPairing(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// Called by the desktop for every new P2P Noise session. Existing sessions do not
-// need leases; an unreachable server cannot authorize a new session.
-func (a *Server) p2pBinding(w http.ResponseWriter, r *http.Request) error {
-	d, _, err := a.device(r, "gateway", true)
-	if err != nil {
-		return err
-	}
-	if len(a.Config.P2PBootstrap) == 0 {
-		return failure{404, "p2p_disabled"}
-	}
-	id := r.PathValue("id")
-	if err = validID(id); err != nil {
-		return err
-	}
-	b, err := a.Store.DirectoryBinding(r.Context(), id, d)
-	if err != nil {
-		return err
-	}
-	if b.Status != "active" || b.DeviceRevoked || !b.SessionsValid {
-		return store.ErrDenied
-	}
-	writeJSON(w, 200, map[string]any{"origin": a.Config.Origin, "account_id": d.AccountID,
-		"device_id": d.ID, "binding": b, "bootstrap": a.Config.P2PBootstrap})
-	return nil
+func protocolUpgrade(http.ResponseWriter, *http.Request) error {
+	return failure{426, "protocol_upgrade_required"}
 }
 
 func (a *Server) bindingAccess(w http.ResponseWriter, r *http.Request) error {
@@ -325,10 +306,10 @@ func (a *Server) bindingAccess(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if !*in.Allowed {
-		a.Hub.CloseBinding(id)
+		a.Hub.CloseBinding(d.AccountID, id)
 	}
 	if in.Confirm && in.Replace != "" {
-		a.Hub.CloseBinding(in.Replace)
+		a.Hub.CloseBinding(d.AccountID, in.Replace)
 	}
 	a.Hub.DirectoryChanged(d.AccountID)
 	writeJSON(w, 200, b)
@@ -364,12 +345,15 @@ func (a *Server) revokeBinding(w http.ResponseWriter, r *http.Request) error {
 	if err = a.Store.RevokeResource(r.Context(), p, p.ID, "binding", id); err != nil {
 		return err
 	}
-	a.Hub.CloseBinding(id)
+	a.Hub.CloseBinding(p.ID, id)
 	a.Hub.DirectoryChanged(p.ID)
 	writeJSON(w, 200, map[string]bool{"revoked": true})
 	return nil
 }
 func (a *Server) gatewaySocket(w http.ResponseWriter, r *http.Request) error {
+	if !relay.HasControlProtocol(r) {
+		return protocolUpgrade(w, r)
+	}
 	d, token, err := a.device(r, "gateway", true)
 	if err != nil {
 		return err
@@ -378,6 +362,9 @@ func (a *Server) gatewaySocket(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 func (a *Server) mobileSocket(w http.ResponseWriter, r *http.Request) error {
+	if !relay.HasControlProtocol(r) {
+		return protocolUpgrade(w, r)
+	}
 	d, token, err := a.device(r, "mobile", true)
 	if err != nil {
 		return err

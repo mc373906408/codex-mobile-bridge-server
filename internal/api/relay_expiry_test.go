@@ -45,12 +45,12 @@ func TestHostedPersistentRelayExpiresWithoutClientQualificationQueries(t *testin
 	if err == nil || response == nil || response.StatusCode != 426 {
 		t.Fatal("v1 not explicitly rejected", err)
 	}
-	gateway, _, err := dial("gateway", g, "", "bridge-relay-v2")
+	gateway, _, err := dial("gateway", g, "", "bridge-control-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gateway.CloseNow()
-	mobile, _, err := dial("mobile", m, b.ID, "bridge-relay-v2")
+	mobile, _, err := dial("mobile", m, b.ID, "bridge-control-v1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestHostedPersistentRelayExpiresWithoutClientQualificationQueries(t *testin
 	if time.Since(started) > 5*time.Second {
 		t.Fatal("expiry waited for the 30-second review")
 	}
-	rejected, response, err := dial("mobile", m, b.ID, "bridge-relay-v2")
+	rejected, response, err := dial("mobile", m, b.ID, "bridge-control-v1")
 	if rejected != nil {
 		rejected.CloseNow()
 	}

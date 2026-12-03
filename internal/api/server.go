@@ -19,16 +19,17 @@ import (
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/relay"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/security"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/store"
+	"github.com/mc373906408/codex-mobile-bridge-server/internal/transport"
 )
 
 type Server struct {
-	Config         config.Config
-	Store          *store.Store
-	Hub            *relay.Hub
-	mux            *http.ServeMux
-	adminMux       *http.ServeMux
-	dummyHash      string
-	bootstrapSlots chan struct{}
+	Config    config.Config
+	Store     *store.Store
+	Hub       *relay.Hub
+	mux       *http.ServeMux
+	adminMux  *http.ServeMux
+	dummyHash string
+	vntClient *http.Client
 }
 
 type failure struct {
@@ -44,7 +45,12 @@ func New(c config.Config, s *store.Store) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Server{Config: c, Store: s, Hub: relay.New(s, c), mux: http.NewServeMux(), adminMux: http.NewServeMux(), dummyHash: dummy, bootstrapSlots: make(chan struct{}, max(1, c.MaxConnections))}
+	vntClient, err := transport.UpstreamClient(c.VNTTarget, c.VNTCertificate)
+	if err != nil {
+		return nil, err
+	}
+	a := &Server{Config: c, Store: s, Hub: relay.New(s, c), mux: http.NewServeMux(), adminMux: http.NewServeMux(), dummyHash: dummy, vntClient: vntClient}
+	a.Hub.Web.Prepare = a.Hub.TransportReady
 	a.routes()
 	return a, nil
 }
@@ -424,11 +430,10 @@ func (a *Server) capabilities(w http.ResponseWriter, r *http.Request) error {
 		"administrator_login": "username", "administrator_initial_setup": true, "web_languages": []string{"zh-CN", "en"},
 		"web_access":     "administrator_only",
 		"web_client":     map[string]any{"enabled": a.Config.WebOrigin != "", "origin": a.Config.WebOrigin, "protocol": "bridge-web-proxy-v1"},
-		"password_reset": a.Config.MailEnabled(), "entitlement_required": a.Config.Paid(), "relay_protocols": []int{2},
+		"password_reset": a.Config.MailEnabled(), "entitlement_required": a.Config.Paid(), "transport": map[string]any{"protocol": "vnt-v1", "control": relay.ControlProtocol, "web": a.Config.WebOrigin != "" && a.Config.VNTHelper != "" && a.vntClient != nil, "enabled": a.vntClient != nil},
 		"control_noise": "Noise_KK_25519_ChaChaPoly_BLAKE2s", "preview_noise": "Noise_K_25519_ChaChaPoly_BLAKE2s",
 		"pairing_method":   "desktop_qr_v1",
 		"directory_events": "bridge-directory-v1", "device_discovery": "account_directory_v2", "binding_access": "desktop_switch_v1",
-		"p2p":  map[string]any{"protocol": "easytier-v1", "enabled": len(a.Config.P2PBootstrap) > 0, "bootstrap": a.Config.P2PBootstrap},
 		"push": map[string]any{"umeng": a.Config.UmengEnabled(), "apns": a.Config.APNSEnabled(), "umeng_app_id": a.Config.Umeng.AppKey, "apns_app_id": a.Config.APNS.Topic}})
 	return nil
 }

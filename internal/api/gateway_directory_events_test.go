@@ -12,12 +12,11 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/config"
-	"github.com/mc373906408/codex-mobile-bridge-server/internal/relay"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/store"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/testutil"
 )
 
-func TestGatewayDirectoryEventsUseExistingRelayConnection(t *testing.T) {
+func TestGatewayDirectoryEventsUseControlConnection(t *testing.T) {
 	s := testutil.Database(t)
 	c := testutil.Config()
 	c.Development = true
@@ -38,7 +37,7 @@ func TestGatewayDirectoryEventsUseExistingRelayConnection(t *testing.T) {
 	}
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/ws/gateway", &websocket.DialOptions{
 		HTTPHeader:   http.Header{"Authorization": {"Bearer " + gateway.Token}, "X-Bridge-Events": {"directory-v1"}},
-		Subprotocols: []string{"bridge-relay-v2"},
+		Subprotocols: []string{"bridge-control-v1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -147,40 +146,22 @@ func TestGatewayDirectoryEventsUseExistingRelayConnection(t *testing.T) {
 
 	mobile, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/ws/mobile", &websocket.DialOptions{
 		HTTPHeader:   http.Header{"Authorization": {"Bearer " + phone.Token}, "X-Bridge-Binding": {binding.ID}},
-		Subprotocols: []string{"bridge-relay-v2"},
+		Subprotocols: []string{"bridge-control-v1"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mobile.CloseNow()
-	readFrame := func() relay.Frame {
-		t.Helper()
-		select {
-		case data := <-frames:
-			frame, err := relay.Decode(data)
-			if err != nil || frame.BindingID != binding.ID {
-				t.Fatal("invalid binary frame", err)
-			}
-			return frame
-		case <-ctx.Done():
-			t.Fatal("missing binary relay frame")
-			return relay.Frame{}
-		}
-	}
-	opened := readFrame()
-	if opened.Kind != relay.Open {
-		t.Fatal("expected a new mobile session")
-	}
 	read() // Mobile presence arrives on the same gateway WebSocket.
-	payload := bytes.Repeat([]byte{1}, 32)
-	record, err := (relay.Frame{Kind: relay.Record, BindingID: binding.ID, ChannelID: opened.ChannelID, Payload: payload}).Encode()
-	if err != nil {
+	if err := mobile.Write(ctx, websocket.MessageBinary, []byte("unacceptable business data")); err != nil {
 		t.Fatal(err)
 	}
-	if err := mobile.Write(ctx, websocket.MessageBinary, record); err != nil {
-		t.Fatal(err)
+	if _, _, err := mobile.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatal("control accepted business data", err)
 	}
-	if got := readFrame(); got.Kind != relay.Record || !bytes.Equal(got.Payload, payload) {
-		t.Fatal("directory event interfered with binary relay")
+	select {
+	case <-frames:
+		t.Fatal("control forwarded business data")
+	default:
 	}
 }

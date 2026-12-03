@@ -39,7 +39,20 @@ func TestProxyLiveStreamsCancelRevocationAndUnknownWrites(t *testing.T) {
 	h := New(s, c)
 	defer h.Shutdown()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/socket", func(w http.ResponseWriter, r *http.Request) { h.Serve(w, r, g, g.Token) })
+	mux.HandleFunc("/socket", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{Protocol}})
+		if err != nil {
+			return
+		}
+		conn.SetReadLimit(Chunk + 9)
+		peerContext, cancelPeer := context.WithCancel(ctx)
+		key := peerKey(g.ID, principal.SessionID)
+		peer := &peer{device: g, browserSession: principal.SessionID, conn: conn, ctx: peerContext, cancel: cancelPeer, ready: true, streams: make(map[uint64]*stream)}
+		h.mu.Lock()
+		h.peers[key] = peer
+		h.mu.Unlock()
+		h.servePeer(key, peer)
+	})
 	mux.HandleFunc("/proxy/", func(w http.ResponseWriter, r *http.Request) {
 		expires := time.Now().Add(time.Hour)
 		if r.URL.Path == "/proxy/expires" {
@@ -380,7 +393,7 @@ func TestProxyLiveStreamsCancelRevocationAndUnknownWrites(t *testing.T) {
 		}
 	case <-time.After(30 * time.Millisecond):
 	}
-	// Revocation cancels outstanding response and keeps the gateway connected.
+	// Revocation cancels the outstanding response and closes that browser scope.
 	done = make(chan struct{})
 	go func() {
 		r, _ := http.Get(server.URL + "/proxy/pending")
@@ -396,7 +409,7 @@ func TestProxyLiveStreamsCancelRevocationAndUnknownWrites(t *testing.T) {
 	}
 	h.CloseSession(principal.SessionID)
 	<-done
-	if !h.Online(g.ID) {
-		t.Fatal("browser logout closed desktop")
+	if h.Online(g.ID) {
+		t.Fatal("revoked browser scope retained its tunnel")
 	}
 }

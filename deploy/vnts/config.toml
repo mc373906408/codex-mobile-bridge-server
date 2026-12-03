@@ -1,0 +1,6 @@
+ws_bind = "0.0.0.0:29872"
+cert = "/run/secrets/vnts_certificate"
+key = "/run/secrets/vnts_key"
+network = "10.26.0.0/24"
+lease_duration = 3600
+persistence = false

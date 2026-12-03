@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,56 +13,20 @@ import (
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/testutil"
 )
 
-func TestBootstrapProxyUsesOnlyFixedTargetAndRejectsBrowserOrigin(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			defer conn.Close()
-			_, _ = io.Copy(conn, conn)
-		}
-	}()
+func TestRetiredBootstrapRequiresUpgrade(t *testing.T) {
 	c := testutil.Config()
-	c.Development = true
-	c.P2PBootstrap = []string{"wss://relay.example.test/v1/p2p/bootstrap"}
-	c.P2PProxyTarget = listener.Addr().String()
 	a, err := New(c, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(a.Hub.Shutdown)
-	server := httptest.NewServer(a)
-	defer server.Close()
-	a.Config.Origin = server.URL
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/p2p/bootstrap"
-	_, response, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {server.URL}}})
-	if err == nil || response.StatusCode != 403 {
-		t.Fatal("browser accepted")
-	}
-	ws, _, err := websocket.Dial(ctx, url, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ws.CloseNow()
-	if err = ws.Write(ctx, websocket.MessageBinary, []byte("synthetic-easytier-rpc")); err != nil {
-		t.Fatal(err)
-	}
-	kind, payload, err := ws.Read(ctx)
-	if err != nil || kind != websocket.MessageBinary || string(payload) != "synthetic-easytier-rpc" {
-		t.Fatal("proxy bytes changed", err)
-	}
+	defer a.Hub.Shutdown()
+	response := webRequest(t, a, "GET", "/v1/p2p/bootstrap", nil, nil)
+	expectStatus(t, response, 426, "protocol_upgrade_required")
 }
 
 func TestP2PDirectoryDistinguishesOfflineFromDenied(t *testing.T) {
 	s := testutil.Database(t)
 	c := testutil.Config()
-	c.P2PBootstrap = []string{"tcp://bootstrap.example.test:11010"}
 	a, err := New(c, s)
 	if err != nil {
 		t.Fatal(err)
@@ -98,9 +60,9 @@ func TestP2PDirectoryDistinguishesOfflineFromDenied(t *testing.T) {
 		}
 	}
 	read(true)
-	path := "/v1/gateway/bindings/" + binding.ID + "/p2p"
-	expectStatus(t, webRequest(t, a, "GET", path, nil, map[string]string{"Authorization": "Bearer " + gateway.Token}), 200, "")
-	expectStatus(t, webRequest(t, a, "GET", path, nil, headers), 403, "")
+	path := "/v1/transport/gateway/" + binding.ID
+	expectStatus(t, webRequest(t, a, "POST", path, nil, map[string]string{"Authorization": "Bearer " + gateway.Token}), 200, "")
+	expectStatus(t, webRequest(t, a, "POST", path, nil, headers), 403, "")
 	_, err = s.Pool.Exec(context.Background(), "UPDATE sessions SET revoked_at=clock_timestamp() WHERE id=$1", gateway.SessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +86,7 @@ func TestP2PControlSignalArrivesBeforeRevocationClosesSocket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	socket, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/ws/gateway", &websocket.DialOptions{
-		Subprotocols: []string{"bridge-relay-v2"}, HTTPHeader: http.Header{
+		Subprotocols: []string{"bridge-control-v1"}, HTTPHeader: http.Header{
 			"Authorization": {"Bearer " + gateway.Token}, "X-Bridge-Control": {"access-v1"},
 		},
 	})

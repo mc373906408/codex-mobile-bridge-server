@@ -1,0 +1,8 @@
+include /etc/nginx/bridge/https.conf;
+
+server {
+    listen 443 ssl;
+    server_name ${BRIDGE_DOMAIN} ${BRIDGE_WEB_DOMAIN} ${BRIDGE_ADMIN_DOMAIN};
+
+    include /etc/nginx/bridge/proxy.conf;
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Bridge TLS renewal check for %i
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=45m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

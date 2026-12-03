@@ -32,7 +32,9 @@ services:
     environment:
       BRIDGE_MODE: ${BRIDGE_MODE:-selfhost}
       BRIDGE_LISTEN: 0.0.0.0:8080
-      BRIDGE_ORIGIN: https://${BRIDGE_DOMAIN:?Set BRIDGE_DOMAIN in .env}
+      BRIDGE_ORIGIN: ${BRIDGE_ORIGIN:-https://${BRIDGE_DOMAIN:?Set BRIDGE_DOMAIN in .env}}
+      BRIDGE_WEB_ORIGIN: ${BRIDGE_WEB_ORIGIN:-}
+      BRIDGE_ADMIN_ORIGIN: ${BRIDGE_ADMIN_ORIGIN:-}
       BRIDGE_ADMIN_LOGIN: ${BRIDGE_ADMIN_LOGIN:-admin}
       BRIDGE_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
       DATABASE_URL_FILE: /run/secrets/database_url
@@ -40,16 +42,23 @@ services:
       BRIDGE_TRUSTED_PROXIES: ${BRIDGE_PROXY_IP:-172.30.74.2}/32
       BRIDGE_MAX_CONNECTIONS: ${BRIDGE_MAX_CONNECTIONS:-1024}
       BRIDGE_BYTES_PER_SECOND: ${BRIDGE_BYTES_PER_SECOND:-1048576}
+      BRIDGE_VNT_TARGET: wss://vnts:29872
+      BRIDGE_VNT_CERTIFICATE: /run/secrets/vnts_certificate
+      BRIDGE_VNT_HELPER: /bridge-vnt
     secrets:
       - database_url
       - data_key
       - admin_password
+      - vnts_certificate
     depends_on:
       database:
         condition: service_healthy
+      vnts:
+        condition: service_started
     networks:
       - database
       - edge
+      - transport
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -66,18 +75,38 @@ services:
       driver: json-file
       options: {max-size: 10m, max-file: '3'}
 
+  vnts:
+    build: ./deploy/vnts
+    image: bridge-vnts:2.0.9
+    platform: linux/amd64
+    restart: unless-stopped
+    init: true
+    networks:
+      - transport
+    secrets:
+      - vnts_certificate
+      - vnts_key
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+
   https:
-    image: caddy:2.10.2-alpine
+    image: nginx:1.30.8-alpine
     restart: unless-stopped
     environment:
       BRIDGE_DOMAIN: ${BRIDGE_DOMAIN:?Set BRIDGE_DOMAIN in .env}
+      BRIDGE_WEB_DOMAIN: ${BRIDGE_WEB_DOMAIN:-}
+      BRIDGE_ADMIN_DOMAIN: ${BRIDGE_ADMIN_DOMAIN:-}
+      NGINX_ENVSUBST_FILTER: '^(BRIDGE_DOMAIN|BRIDGE_WEB_DOMAIN|BRIDGE_ADMIN_DOMAIN|PERSONAL_SITE_DOMAIN|PERSONAL_SITE_APEX)$'
     ports:
-      - '443:443'
-      - '443:443/udp'
+      - '${BRIDGE_HTTPS_PORT:-443}:443'
     volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+      - ./deploy/nginx/cloud.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./deploy/nginx/snippets:/etc/nginx/bridge:ro
+      - ${BRIDGE_TLS_ROOT:-./.local/nginx/tls}:/etc/nginx/tls:ro
     depends_on:
       server:
         condition: service_healthy
@@ -99,14 +128,18 @@ secrets:
     file: ./.local/secrets/data_key
   admin_password:
     file: ./.local/secrets/admin_password
+  vnts_certificate:
+    file: ${BRIDGE_VNTS_TLS_ROOT:-./.local/vnts}/cert.pem
+  vnts_key:
+    file: ${BRIDGE_VNTS_TLS_ROOT:-./.local/vnts}/key.pem
 
 volumes:
   database_data:
-  caddy_data:
-  caddy_config:
 
 networks:
   database:
+    internal: true
+  transport:
     internal: true
   edge:
     ipam:

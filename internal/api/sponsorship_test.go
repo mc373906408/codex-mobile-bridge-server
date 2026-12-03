@@ -16,7 +16,10 @@ func TestSponsorshipImageIsPublicAndOnlyBelongsToOfficialHostedService(t *testin
 		mode, origin string
 		enabled      bool
 	}{
-		{"hosted", officialSponsorshipOrigin, true}, {"selfhost", officialSponsorshipOrigin, false}, {"hosted", "https://custom.example.test", false},
+		{"hosted", "https://bridge.apijr.xyz", true},
+		{"selfhost", "https://bridge.apijr.xyz", false},
+		{"hosted", "https://custom.example.test", false},
+		{"hosted", "https://bridge.apijr.xyz:8787", false},
 	} {
 		c := testutil.Config()
 		c.Mode, c.Origin = item.mode, item.origin

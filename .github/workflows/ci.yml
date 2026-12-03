@@ -69,7 +69,7 @@ jobs:
           python -B -m unittest discover -s scripts/tests -v
 
   containers:
-    name: Isolated container migration and readiness smoke
+    name: Isolated container migration, HTTPS and certificate reload
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -84,16 +84,40 @@ jobs:
       - name: Generate ephemeral test secrets and validate Compose
         run: |
           python -B scripts/init_deployment.py --domain relay.example.test
+          install -d -m 0700 .local/vnts
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+            -subj /CN=vnts -addext subjectAltName=DNS:vnts \
+            -keyout .local/vnts/key.pem -out .local/vnts/cert.pem
+          chmod 0444 .local/vnts/cert.pem .local/vnts/key.pem
           docker compose config --quiet
-          docker compose run --no-deps --rm --entrypoint caddy https validate --config /etc/caddy/Caddyfile --adapter caddyfile
-      - name: Build and start only the isolated database and backend (no ACME or vendor push)
+          BRIDGE_TEST_COMPOSE=docker python -B -m unittest discover -s scripts/tests -p test_deployment.py -v
+      - name: Exercise Nginx ingress and certificate rotation with a fixture CA
         run: |
-          docker compose build server
-          docker compose up -d --wait --wait-timeout 120 database server
+          image=$(docker compose config --images | sed -n '/^nginx:/p')
+          docker run --rm -v "$PWD:/bridge:ro" -w /bridge "$image" sh -ec '
+            apk add --no-cache python3 openssl
+            su -s /bin/sh nginx -c "BRIDGE_TEST_NGINX=/usr/sbin/nginx python3 -B -m unittest discover -s scripts/tests -p test_nginx_ingress.py -v"'
+      - name: Build and start the isolated database, VNTS and backend
+        run: |
+          docker compose build server vnts
+          docker compose up -d --wait --wait-timeout 120 database vnts server
           docker compose exec -T server /bridge-server healthcheck
           docker compose run --rm server migrate
           result="$(docker compose exec -T database sh -c 'PGPASSWORD="$(cat /run/secrets/database_password)" psql -h 127.0.0.1 -U bridge -d bridge -Atqc "SELECT rolsuper OR rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname=current_user"')"
           test "$result" = f
+      - name: Start the rendered Nginx service and verify HTTPS to the real backend
+        run: |
+          export BRIDGE_HTTPS_PORT=38443 BRIDGE_ORIGIN=https://relay.example.test:38443
+          mkdir -p .local/nginx/tls/current
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
+            -subj /CN=relay.example.test -addext subjectAltName=DNS:relay.example.test \
+            -keyout .local/nginx/tls/current/privkey.pem -out .local/nginx/tls/current/fullchain.pem
+          docker compose up -d --wait --wait-timeout 120 server
+          docker compose run --rm --no-deps https nginx -t
+          docker compose up -d --no-deps https
+          curl --retry 10 --retry-connrefused --fail --show-error --silent --noproxy '*' \
+            --resolve relay.example.test:38443:127.0.0.1 --cacert .local/nginx/tls/current/fullchain.pem \
+            https://relay.example.test:38443/readyz
       - name: Remove only this ephemeral CI stack
         if: always()
         run: docker compose down --volumes --remove-orphans

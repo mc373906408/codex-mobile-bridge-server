@@ -10,3 +10,4 @@ bin/
 *redemption*.csv
 *redemption*.json
 coverage.out
+/third_party/bridge-vnt/target/

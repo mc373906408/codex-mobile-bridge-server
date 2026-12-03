@@ -12,25 +12,24 @@
 
 两种模式使用同一套服务。第三方推送默认关闭，配置好对应凭据和客户端后再启用。
 
-中继采用 [v2 持久加密会话](protocol/relay-v2.md)，手机、桌面与服务器须同步升级。此次升级保留当前数据库、账号和配对密钥；客户端不定时查询服务资格，托管资格及连接到期由服务器独立执行。
+云连接采用 [VNT 应用通道](docs/vnt.md)，手机、桌面与服务器须同步升级。手机在 VNT 可靠流上继续使用 Noise 和桌面授权。VNT 自动选择直连或 VNTS 中继，公网仅需原有 HTTPS 端口。升级保留数据库、账号和配对密钥；收到针对当前身份的到期、撤销或禁用结果时关闭连接。
 
-可选 [EasyTier P2P](docs/p2p.md) 让已授权手机与桌面直接传输，打洞失败继续使用中继。引导 RPC 可复用 HTTPS 443，已有直连在云暂时不可达时继续工作；收到明确到期、撤销或禁用结果后关闭。
+官方 [Web 入口](docs/web-client.md) 与客户端 API 共用 `https://bridge.apijr.xyz`。自建可在独立 HTTPS 地址启用 Web 入口，两种方式都直接透传在线桌面的现有网站。无需逐浏览器批准，网页更新只需更新桌面端；Web 内容由云端代理处理，手机加密中继保持独立。
 
-可选 [Web 入口](docs/web-client.md) 在独立 HTTPS 18787 提供普通云账号登录和电脑选择，直接透传在线桌面的现有网站。无需逐浏览器批准，网页更新只需更新桌面端；Web 内容由云端代理处理，手机加密中继保持独立。
-
-也可使用[个人开发日志与独立域名配置](docs/personal-site.md)：`www` 提供静态记录，`bridge` 提供云 API 与普通账号网页，`admin` 提供独立管理入口。备案材料须与实际运营范围一致，页面和配置不代表备案已经获批。
+官方 [独立域名配置](docs/personal-site.md) 在 TCP 443 提供开发日志、云 API 与普通账号网页、独立管理入口。备案材料须与实际运营范围一致。
 
 ## 快速部署
 
-准备 Linux 服务器、Docker Engine、Compose v2 和 Python 3.11+，并将域名指向服务器。
+准备 Linux 服务器、Docker Engine、Compose 2.24.4+ 和 Python 3.11+，并将域名指向服务器。
 以下命令仅用于全新部署，请把 `relay.example.com` 换成自己的域名：
 
 ```sh
 git clone https://github.com/mc373906408/codex-mobile-bridge-server.git
 cd codex-mobile-bridge-server
 python3 -B scripts/init_deployment.py --domain relay.example.com
-docker compose up -d --build --wait
 ```
+
+按[证书签发和续签](docs/tls.md)准备公网证书，按 [VNT 配置](docs/vnt.md)签发内部证书，再以选定的 Compose 配置启动。
 
 1. 打开 `https://relay.example.com/admin`，使用 `admin/admin` 首次登录。
 2. 先修改为新的强密码并重新登录，再进入管理台。也可在初始化时使用 `--admin-login operator`，由脚本生成独立初始密码并保存到 `.local/secrets/admin_password`。
@@ -42,7 +41,7 @@ docker compose up -d --build --wait
 
 托管模式下，已验证且未停用的普通用户行提供“充值天数”：默认 30 天，可增加 1–3650 天并填写备注。未到期从原有效期顺延，已过期或未激活从服务器当前时间起算。充值回执、有效期和操作审计一起保存；响应未确认时使用“核实本次充值”继续同一请求，不会重复加天数。自部署模式不提供充值。
 
-首页、登录、首次改密、密码重置及管理台沿用 18787 云入口的蓝色控件与无衬线字体，支持系统深浅色和手机布局。
+首页、登录、首次改密、密码重置及管理台使用统一的蓝色控件与无衬线字体，支持系统深浅色和手机布局。
 
 初始化脚本不会覆盖已有配置。升级或恢复时不要重新初始化，先按[部署文档](docs/deployment.md)备份。
 

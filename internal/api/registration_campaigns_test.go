@@ -80,7 +80,6 @@ func TestRegistrationTrialUsesExistingCloudEligibilityAndResponse(t *testing.T) 
 	ctx := context.Background()
 	a.Config.Mode = "hosted"
 	a.Config.SMTP.Address = "smtp.example.test:465"
-	a.Config.P2PBootstrap = []string{"tcp://relay.example.test:443"}
 	rows, _ := pageItems(t, a, cookie, "/v1/admin/registration-campaigns", "campaigns")
 	id := rows[0]["id"].(string)
 	if _, err := s.ChangeRegistrationCampaign(ctx, admin, id, "activate", store.CampaignInput{}); err != nil {
@@ -122,15 +121,15 @@ func TestRegistrationTrialUsesExistingCloudEligibilityAndResponse(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/v1/gateway/bindings/" + b.ID + "/p2p"
+	path := "/v1/transport/gateway/" + b.ID
 	deviceHeaders := map[string]string{"Authorization": "Bearer " + g.Token}
-	expectStatus(t, webRequest(t, a, "GET", path, nil, deviceHeaders), 200, "")
+	expectStatus(t, webRequest(t, a, "POST", path, nil, deviceHeaders), 200, "")
 	expectStatus(t, webRequest(t, a, "POST", "/v1/admin/registration-campaigns/"+id+"/stop", map[string]any{}, csrfHeaders(a, tokens.CSRF), cookie), 200, "")
-	expectStatus(t, webRequest(t, a, "GET", path, nil, deviceHeaders), 200, "")
+	expectStatus(t, webRequest(t, a, "POST", path, nil, deviceHeaders), 200, "")
 	if _, err = s.Pool.Exec(ctx, "UPDATE entitlements SET expires_at=clock_timestamp()-interval '1 second' WHERE account_id=$1", account.ID); err != nil {
 		t.Fatal(err)
 	}
-	expectStatus(t, webRequest(t, a, "GET", path, nil, deviceHeaders), 402, "entitlement_required")
+	expectStatus(t, webRequest(t, a, "POST", path, nil, deviceHeaders), 402, "entitlement_required")
 }
 
 func TestRegistrationCampaignGuardsAndScopedGrantPages(t *testing.T) {

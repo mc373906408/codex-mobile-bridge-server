@@ -1,8 +1,9 @@
-# Persistent encrypted relay v2
+# Bridge Noise protocol v2 over VNT
 
-Clients negotiate `bridge-relay-v2`; capability `relay_protocols` is `[2]`.
-Unsupported WebSocket subprotocols receive HTTP 426. Existing account/device keys,
-binding IDs, preview v1 envelopes and pairing safety codes are retained.
+The cloud exposes [VNT transport](../docs/vnt.md) and a control-only WebSocket.
+Clients open `bridge-noise-v1` over the fixed VNT reliable stream. The old cloud
+business subprotocol receives HTTP 426. Device keys, binding IDs, preview v1
+envelopes and pairing safety codes are retained.
 
 The outer frame remains `version:u8 | kind:u8 | binding:uuid | channel:uuid | payload`.
 Version is 2; kinds are Open=1, encrypted Record=2 and Close=3. Open allocates a
@@ -33,11 +34,11 @@ Files over 1 MiB or file endpoints acquire one large-transfer slot per session,
 and at most two per desktop. SSE is exempt from cumulative file size limits.
 Idle sessions send `{kind:"ping",stream_id:0,id:<uuid>}` after 20 seconds; the peer
 returns the corresponding pong. A missing response after 10 seconds ends the
-transport. The sender fairly selects plaintext before encryption; the relay
-fairly selects binding queues while preserving each binding's ciphertext order.
+transport. The sender fairly selects plaintext before encryption. Only its fixed
+peer receives records, in order, over the VNT reliable stream.
 
-`BRIDGE_BYTES_PER_SECOND` now paces each binding direction instead of disconnecting
-the desktop on a one-second burst. Overloaded bindings close independently.
+`BRIDGE_BYTES_PER_SECOND` paces frames in each direction of the authenticated
+VNTS ingress. Overloaded bindings close independently.
 Limits, protocol errors and rejected upgrades are logged as categories, without
 tokens, private keys, HTTP paths or application contents.
 

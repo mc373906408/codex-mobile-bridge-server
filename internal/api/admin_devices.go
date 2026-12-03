@@ -78,7 +78,7 @@ func (a *Server) adminRevokeResource(w http.ResponseWriter, r *http.Request, kin
 	case "gateway", "mobile":
 		a.Hub.CloseDevice(id)
 	case "binding":
-		a.Hub.CloseBinding(id)
+		a.Hub.CloseBinding(account, id)
 	case "session":
 		a.Hub.CloseSession(id)
 	}

@@ -48,3 +48,7 @@ PostgreSQL 完整 Go 118 项通过，无跳过；部署主机隔离库重复续�
 ## Deployment
 
 2026-11-05 19:08（UTC+8）部署 `bridge-server:relay-v2-32987e26dac75937`，运行二进制 SHA256 为 `d149ab63fef4ac0d235711aa782d7fc4de1c48b9e22dab26e0faafcc7d52886d`。升级前保存数据库 dump，增量迁移 003；2 个账号、2 条资格、51 个码、1 条兑换、1 台桌面、1 台手机及 1 个绑定的关键字段哈希不变。数据库/HTTPS 容器和全部凭据挂载保持原样，旧镜像保留用于协调回滚。受信 TLS、readyz、能力 `[2]`、管理页面及未认证拒绝通过，线上日志确认桌面与手机使用 v2 连接。
+
+## 后续替换
+
+[VNT 统一云传输](../../implemented/architecture/2026-12-02-vnt-cloud-transport.md)已取代旧云业务承载；本篇保留原决定的理由及仍有效的身份、流控和撤销约束。

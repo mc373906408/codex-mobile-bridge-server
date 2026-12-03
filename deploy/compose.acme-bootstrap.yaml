@@ -1,0 +1,8 @@
+services:
+  https:
+    depends_on: !reset {}
+    ports: !override
+      - '80:80'
+    volumes:
+      - ./deploy/nginx/acme-http.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${BRIDGE_ACME_WEBROOT:-./.local/nginx/acme-webroot}:/srv/acme:ro

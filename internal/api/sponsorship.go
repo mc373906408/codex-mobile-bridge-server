@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-const officialSponsorshipOrigin = "https://bridge.waken.cloudns.be:8787"
+const officialSponsorshipOrigin = "https://bridge.apijr.xyz"
 
 // The purchase image belongs to the service. Updating it does not require a desktop release.
 func (a *Server) sponsorship(w http.ResponseWriter, r *http.Request) error {

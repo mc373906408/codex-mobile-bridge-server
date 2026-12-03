@@ -113,7 +113,7 @@ func (h *Hub) ServeDirectory(w http.ResponseWriter, r *http.Request, d store.Dev
 	defer cancel()
 	p := &directoryPeer{device: d, cancel: cancel, changed: make(chan struct{}, 1)}
 	h.mu.Lock()
-	if len(h.gateways)+len(h.mobiles)+len(h.directories) >= h.config.MaxConnections {
+	if len(h.gateways)+len(h.mobiles)+len(h.directories)+len(h.transports) >= h.config.MaxConnections {
 		h.mu.Unlock()
 		http.Error(w, "capacity reached", http.StatusTooManyRequests)
 		return

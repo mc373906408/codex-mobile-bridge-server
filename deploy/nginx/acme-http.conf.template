@@ -1,0 +1,22 @@
+server {
+    listen 80 default_server;
+    server_name _;
+    return 404;
+}
+
+server {
+    listen 80;
+    server_name ${BRIDGE_DOMAIN} ${BRIDGE_WEB_DOMAIN} ${BRIDGE_ADMIN_DOMAIN};
+    access_log off;
+
+    location ~ ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$ {
+        root /srv/acme;
+        default_type text/plain;
+        disable_symlinks on;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 404;
+    }
+}

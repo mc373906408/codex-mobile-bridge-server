@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -47,7 +48,7 @@ func Open(ctx context.Context, databaseURL string, key []byte) (*Store, error) {
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(607843092)"); err != nil {
 			return err
 		}
@@ -61,7 +62,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		sort.Slice(files, func(i, j int) bool { return files[i].Name() < files[j].Name() })
 		names := make([]string, 0, len(files))
 		for _, file := range files {
-			names = append(names, file.Name())
+			if !strings.HasPrefix(file.Name(), "008_") {
+				names = append(names, file.Name())
+			}
 		}
 		var unsupported bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE NOT (name=ANY($1::text[])))", names).Scan(&unsupported); err != nil {
@@ -71,6 +74,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return errors.New("unsupported development database schema; initialize an empty database with the current schema")
 		}
 		for _, file := range files {
+			if strings.HasPrefix(file.Name(), "008_") {
+				continue
+			}
 			var exists bool
 			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=$1)", file.Name()).Scan(&exists); err != nil {
 				return err
@@ -90,6 +96,20 @@ func (s *Store) Migrate(ctx context.Context) error {
 			}
 		}
 		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(607843092)"); err != nil {
+			return err
+		}
+		data, err := migrations.ReadFile("migrations/008_transport_scopes.sql")
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, string(data))
+		return err
 	})
 }
 

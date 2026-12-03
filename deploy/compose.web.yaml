@@ -1,10 +1,8 @@
-# Standard deployment: primary HTTPS remains 443; optional account-Web uses 18787.
+# Optional separate Web authority for self-hosting.
 services:
   server:
     environment:
-      BRIDGE_WEB_ORIGIN: https://${BRIDGE_DOMAIN:?Set BRIDGE_DOMAIN}:18787
+      BRIDGE_WEB_ORIGIN: ${BRIDGE_WEB_ORIGIN:-https://${BRIDGE_WEB_DOMAIN:-${BRIDGE_DOMAIN:?Set BRIDGE_DOMAIN}}:${BRIDGE_WEB_HTTPS_PORT:-18787}}
   https:
     ports:
-      - '18787:18787'
-    volumes:
-      - ./deploy/Caddyfile.web:/etc/caddy/Caddyfile:ro
+      - '${BRIDGE_WEB_HTTPS_PORT:-18787}:443'

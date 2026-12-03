@@ -10,7 +10,7 @@ Status: implemented
 
 官方 hosted 服务在 `GET /v1/sponsorship` 公开返回仅含 PNG data URL 的 JSON。图片作为 `internal/api/web/sponsorship.png` 随服务器嵌入；当前资产解码为用户提供的闲鱼商品链接，更新图片后部署服务器即可更新所有新版桌面的弹窗。响应 no-store，不要求登录或服务资格。
 
-仅 hosted 且精确 Origin 为 `https://bridge.waken.cloudns.be:8787` 提供官方购买图；selfhost 和其他 hosted Origin 返回 404。该接口只读取固定嵌入资产，不接受图片路径、外部 URL 或账户凭据，不提供支付或充值能力。桌面每次打开购买弹窗读取图片，失败不回退本地购买链接。
+仅 hosted 且精确 Origin 为 `https://bridge.apijr.xyz` 提供官方购买图；selfhost 和其他 hosted Origin 返回 404。该接口只读取固定嵌入资产，不接受图片路径、外部 URL 或账户凭据，不提供支付或充值能力。桌面每次打开购买弹窗读取图片，失败不回退本地购买链接。
 
 ## 记录归属
 

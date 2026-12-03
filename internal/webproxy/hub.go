@@ -53,32 +53,42 @@ type stream struct {
 	cancel  context.CancelFunc
 }
 type peer struct {
-	device   store.Device
-	conn     *websocket.Conn
-	ctx      context.Context
-	cancel   context.CancelFunc
-	write    sync.Mutex
-	ready    bool // guarded by Hub.mu; conn is immutable after publication
-	rate     sync.Mutex
-	nextByte time.Time
-	streams  map[uint64]*stream
-	next     uint64
+	device         store.Device
+	browserSession string
+	conn           *websocket.Conn
+	ctx            context.Context
+	cancel         context.CancelFunc
+	write          sync.Mutex
+	ready          bool // guarded by Hub.mu; conn is immutable after publication
+	rate           sync.Mutex
+	nextByte       time.Time
+	streams        map[uint64]*stream
+	next           uint64
 }
 type Hub struct {
-	mu     sync.Mutex
-	peers  map[string]*peer
-	store  *store.Store
-	config config.Config
+	mu      sync.Mutex
+	peers   map[string]*peer
+	store   *store.Store
+	config  config.Config
+	ctx     context.Context
+	cancel  context.CancelFunc
+	pending map[string]chan struct{}
+	Prepare func(account, gateway, scope, service string)
 }
 
 func New(s *store.Store, c config.Config) *Hub {
-	return &Hub{peers: make(map[string]*peer), store: s, config: c}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Hub{peers: make(map[string]*peer), store: s, config: c, ctx: ctx, cancel: cancel, pending: make(map[string]chan struct{})}
 }
 func (h *Hub) Online(id string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	p := h.peers[id]
-	return p != nil && p.ready && p.ctx.Err() == nil
+	for _, peer := range h.peers {
+		if peer.device.ID == id && peer.ready && peer.ctx.Err() == nil {
+			return true
+		}
+	}
+	return false
 }
 func (p *peer) send(ctx context.Context, m Message) error {
 	kind := websocket.MessageText
@@ -133,88 +143,13 @@ func (h *Hub) CloseDevice(id string) {
 	h.closeMatching(func(p *peer) bool { return p.device.ID == id }, "")
 }
 func (h *Hub) CloseSession(id string) {
-	h.closeMatching(func(p *peer) bool { return p.device.SessionID == id }, id)
+	h.closeMatching(func(p *peer) bool { return p.device.SessionID == id || p.browserSession == id }, id)
 }
-func (h *Hub) Shutdown() { h.closeMatching(func(*peer) bool { return true }, "") }
+func (h *Hub) Shutdown() { h.cancel(); h.closeMatching(func(*peer) bool { return true }, "") }
 
-func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, token string) {
-	if r.Header.Get("Origin") != "" || r.URL.RawQuery != "" {
-		http.Error(w, "desktop only", 403)
-		return
-	}
-	protocol := false
-	for _, v := range strings.Split(r.Header.Get("Sec-WebSocket-Protocol"), ",") {
-		if strings.TrimSpace(v) == Protocol {
-			protocol = true
-		}
-	}
-	if !protocol {
-		http.Error(w, "protocol_upgrade_required", 426)
-		return
-	}
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	p := &peer{device: d, ctx: ctx, cancel: cancel, streams: make(map[uint64]*stream)}
-	h.mu.Lock()
-	if h.peers[d.ID] != nil || len(h.peers) >= h.config.MaxConnections {
-		h.mu.Unlock()
-		http.Error(w, "capacity", 409)
-		return
-	}
-	h.peers[d.ID] = p
-	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		if h.peers[d.ID] == p {
-			delete(h.peers, d.ID)
-		}
-		for _, s := range p.streams {
-			s.cancel()
-		}
-		h.mu.Unlock()
-	}()
-	// Recheck after reservation so session/device revocation cannot race admission.
-	current, checkErr := h.store.Device(ctx, token, "gateway")
-	if checkErr != nil || current.ID != d.ID || current.AccountID != d.AccountID || ctx.Err() != nil {
-		http.Error(w, "access_denied", 403)
-		return
-	}
-	qualification, checkErr := h.store.Entitlement(ctx, d.AccountID, h.config.Paid())
-	if checkErr != nil || !qualification.Active || ctx.Err() != nil {
-		http.Error(w, "entitlement_required", 402)
-		return
-	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{Protocol}, CompressionMode: websocket.CompressionDisabled})
-	if err != nil {
-		return
-	}
-	h.mu.Lock()
-	p.conn = conn
-	p.ready = true
-	h.mu.Unlock()
-	defer conn.CloseNow()
-	conn.SetReadLimit(Chunk + 9)
-	go h.monitor(p, token)
-	go func() {
-		ticker := time.NewTicker(20 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-			ping, done := context.WithTimeout(ctx, 10*time.Second)
-			err := conn.Ping(ping)
-			done()
-			if err != nil {
-				cancel()
-				return
-			}
-		}
-	}()
+func (h *Hub) read(p *peer) {
 	for {
-		kind, data, err := conn.Read(ctx)
+		kind, data, err := p.conn.Read(p.ctx)
 		if err != nil {
 			return
 		}
@@ -245,35 +180,6 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, toke
 	}
 }
 
-func (h *Hub) monitor(p *peer, token string) {
-	defer p.cancel()
-	for {
-		check, cancel := context.WithTimeout(p.ctx, 5*time.Second)
-		d, err := h.store.Device(check, token, "gateway")
-		if err != nil || d.ID != p.device.ID || d.AccountID != p.device.AccountID {
-			cancel()
-			return
-		}
-		e, err := h.store.Entitlement(check, d.AccountID, h.config.Paid())
-		cancel()
-		if err != nil || !e.Active {
-			return
-		}
-		delay := 30 * time.Second
-		if e.Required && e.ExpiresAt != nil && e.ExpiresAt.Sub(e.ServerTime) < delay {
-			delay = e.ExpiresAt.Sub(e.ServerTime)
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-p.ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-// A bounded reservation spaces both upload and download chunks per gateway.
 func (h *Hub) pace(ctx context.Context, p *peer, n int) error {
 	if h.config.BytesPerSecond <= 0 {
 		return nil
@@ -332,8 +238,11 @@ func (h *Hub) Proxy(w http.ResponseWriter, r *http.Request, principal store.Prin
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), expires)
 	defer cancel()
+	if err := h.ensure(ctx, principal, gateway); err != nil {
+		return err
+	}
 	h.mu.Lock()
-	p := h.peers[gateway]
+	p := h.peers[peerKey(gateway, principal.SessionID)]
 	if p == nil || p.ctx.Err() != nil || !p.ready {
 		h.mu.Unlock()
 		return ErrOffline

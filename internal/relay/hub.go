@@ -16,35 +16,20 @@ import (
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/webproxy"
 )
 
+// A control peer never queues or forwards business frames.
 type peer struct {
 	device    store.Device
+	web       bool
 	binding   store.Binding
 	channel   string
 	conn      *websocket.Conn
-	out       chan []byte
 	ctx       context.Context
 	cancel    context.CancelFunc
-	window    time.Time
 	lastRead  time.Time
-	bytes     int
-	closed    map[string]closedRoute
-	retired   []string
 	gateway   *peer
-	queues    map[string][][]byte
-	order     []string
-	wake      chan struct{}
-	nextWrite map[string]time.Time
 	signals   chan []byte
 	directory chan struct{}
 	presence  *time.Timer
-}
-
-const closedRouteLimit = 128
-const closedRouteTTL = time.Minute
-
-type closedRoute struct {
-	binding string
-	at      time.Time
 }
 
 type Hub struct {
@@ -55,16 +40,20 @@ type Hub struct {
 	directories map[*directoryPeer]struct{}
 	store       *store.Store
 	config      config.Config
+	transports  map[*transportPeer]struct{}
 }
 
+const ControlProtocol = "bridge-control-v1"
+
 func New(s *store.Store, c config.Config) *Hub {
-	return &Hub{Web: webproxy.New(s, c), gateways: make(map[string]*peer), mobiles: make(map[string]*peer), directories: make(map[*directoryPeer]struct{}), store: s, config: c}
+	return &Hub{Web: webproxy.New(s, c), gateways: make(map[string]*peer), mobiles: make(map[string]*peer), directories: make(map[*directoryPeer]struct{}), transports: make(map[*transportPeer]struct{}), store: s, config: c}
 }
 
 func (h *Hub) CloseAccount(id string) {
 	h.Web.CloseAccount(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeTransport(func(link *transportPeer) bool { return link.scope.AccountID == id })
 	for p := range h.directories {
 		if p.device.AccountID == id {
 			p.cancel()
@@ -85,6 +74,9 @@ func (h *Hub) CloseSession(id string) {
 	h.Web.CloseSession(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeTransport(func(link *transportPeer) bool {
+		return link.device.SessionID == id || link.scope.GatewaySession == id || link.scope.WebSessionID == id
+	})
 	for p := range h.directories {
 		if p.device.SessionID == id {
 			p.cancel()
@@ -106,6 +98,7 @@ func (h *Hub) CloseDevice(id string) {
 	h.Web.CloseDevice(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeTransport(func(link *transportPeer) bool { return link.device.ID == id || link.scope.GatewayID == id })
 	for p := range h.directories {
 		if p.device.ID == id {
 			p.cancel()
@@ -123,12 +116,17 @@ func (h *Hub) CloseDevice(id string) {
 		}
 	}
 }
-func (h *Hub) CloseBinding(id string) {
+func (h *Hub) CloseBinding(account, id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeTransport(func(link *transportPeer) bool { return link.scope.AccountID == account && link.scope.BindingID == id })
+	for _, p := range h.gateways {
+		if p.device.AccountID == account {
+			h.signal(p, id, "binding_changed")
+		}
+	}
 	for _, p := range h.mobiles {
 		if p.binding.ID == id {
-			h.signal(p.gateway, id, "binding_changed")
 			h.signalClose(p, id, "binding_changed")
 		}
 	}
@@ -177,6 +175,7 @@ func (h *Hub) Shutdown() {
 	h.Web.Shutdown()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeTransport(func(*transportPeer) bool { return true })
 	for p := range h.directories {
 		p.cancel()
 	}
@@ -230,13 +229,12 @@ func (h *Hub) armMobilePresence(p *peer) {
 }
 
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b store.Binding, token string) {
-	// Browser E2EE is deliberately not part of v1. Native clients send no Origin.
 	if r.Header.Get("Origin") != "" || r.URL.RawQuery != "" {
-		http.Error(w, "native relay clients only", http.StatusForbidden)
+		http.Error(w, "native clients only", 403)
 		return
 	}
-	if !hasProtocol(r.Header.Values("Sec-WebSocket-Protocol"), "bridge-relay-v2") {
-		http.Error(w, "protocol_upgrade_required", http.StatusUpgradeRequired)
+	if !HasControlProtocol(r) {
+		http.Error(w, "protocol_upgrade_required", 426)
 		return
 	}
 	channel, err := security.ID()
@@ -245,121 +243,104 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b st
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
-	p := &peer{device: d, binding: b, channel: channel, out: make(chan []byte, 128), ctx: ctx, cancel: cancel, window: time.Now(),
-		queues: make(map[string][][]byte), wake: make(chan struct{}, 1), nextWrite: make(map[string]time.Time)}
-	if r.Header.Get("X-Bridge-Control") == "access-v1" {
-		p.signals = make(chan []byte, 16)
-	}
-	if d.Role == "gateway" && r.Header.Get("X-Bridge-Events") == "directory-v1" {
+	defer cancel()
+	p := &peer{device: d, binding: b, channel: channel, ctx: ctx, cancel: cancel, signals: make(chan []byte, 16), lastRead: time.Now(), web: r.Header.Get("X-Bridge-Web") == "enabled"}
+	if d.Role == "gateway" {
 		p.directory = make(chan struct{}, 1)
 	}
-	started := time.Now()
-	reason := "transport_closed"
-	defer func() {
-		slog.Info("relay_connection_end", "role", d.Role, "channel", channel, "reason", reason, "duration_ms", time.Since(started).Milliseconds())
-	}()
-	defer cancel()
 	h.mu.Lock()
-	if len(h.gateways)+len(h.mobiles)+len(h.directories) >= h.config.MaxConnections {
+	if len(h.gateways)+len(h.mobiles)+len(h.directories)+len(h.transports) >= h.config.MaxConnections {
 		h.mu.Unlock()
-		http.Error(w, "capacity reached", 429)
+		http.Error(w, "capacity", 429)
 		return
 	}
 	if d.Role == "gateway" {
-		if old := h.gateways[d.ID]; old != nil {
+		if h.gateways[d.ID] != nil {
 			h.mu.Unlock()
-			http.Error(w, "gateway already connected", 409)
+			http.Error(w, "already_connected", 409)
 			return
 		}
 		h.gateways[d.ID] = p
 	} else {
 		p.gateway = h.gateways[b.GatewayID]
-		if p.gateway == nil {
-			h.mu.Unlock()
-			http.Error(w, "gateway offline", 503)
-			return
-		}
 		count := 0
-		for _, m := range h.mobiles {
-			if m.binding.ID == b.ID {
-				// A newly authenticated transport supersedes only this binding.
-				m.cancel()
+		for _, old := range h.mobiles {
+			if old.binding.ID == b.ID {
+				old.cancel()
 			}
-			if m.binding.GatewayID == b.GatewayID {
+			if old.binding.GatewayID == b.GatewayID {
 				count++
 			}
 		}
 		if count >= h.config.MaxPerGateway {
 			h.mu.Unlock()
-			http.Error(w, "gateway capacity reached", 429)
+			http.Error(w, "capacity", 429)
 			return
 		}
 		h.mobiles[channel] = p
 	}
 	h.mu.Unlock()
 	defer h.remove(p)
+	// Reservation precedes online authorization to fence concurrent logout/revocation.
+	current, err := h.store.Device(ctx, token, d.Role)
+	if err != nil || current.ID != d.ID || ctx.Err() != nil {
+		http.Error(w, "access_denied", 403)
+		return
+	}
 	if d.Role == "mobile" {
-		// Register before rechecking: a concurrent close must see this peer too.
-		if _, err := h.store.Binding(ctx, b.ID, d, true); err != nil {
-			http.Error(w, "binding unavailable", http.StatusForbidden)
+		if _, err = h.store.Binding(ctx, b.ID, d, true); err != nil {
+			http.Error(w, "access_denied", 403)
 			return
 		}
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"bridge-relay-v2"}, CompressionMode: websocket.CompressionDisabled})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{ControlProtocol}, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return
 	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(1024)
 	h.mu.Lock()
 	p.conn = conn
-	p.lastRead = time.Now()
-	if d.Role == "gateway" {
-		h.directoryChangedLocked(d.AccountID)
-	} else {
-		h.gatewayDirectoryChangedLocked(d.AccountID)
+	h.directoryChangedLocked(d.AccountID)
+	if d.Role == "mobile" {
 		h.armMobilePresence(p)
 	}
 	h.mu.Unlock()
-	defer p.conn.CloseNow()
-	p.conn.SetReadLimit(MaxFrame)
-	slog.Info("relay_connection_open", "role", d.Role, "channel", channel, "protocol", 2)
-	if d.Role == "mobile" {
-		h.mu.Lock()
-		gateway := h.gateways[b.GatewayID]
-		if gateway != p.gateway || !h.enqueue(gateway, Frame{Kind: Open, BindingID: b.ID, ChannelID: channel, Payload: b.MobilePublicKey}) {
-			h.mu.Unlock()
-			return
-		}
-		h.enqueue(p, Frame{Kind: Open, BindingID: b.ID, ChannelID: channel, Payload: b.GatewayPublicKey})
-		h.mu.Unlock()
-	}
 	var workers sync.WaitGroup
-	workers.Add(2)
-	go func() { defer workers.Done(); h.write(p) }()
+	workers.Add(1)
 	go func() { defer workers.Done(); h.review(p, token) }()
 	if p.directory != nil {
 		workers.Add(1)
 		go func() { defer workers.Done(); h.watchGatewayDirectory(p) }()
 	}
 	defer func() { cancel(); workers.Wait() }()
-	for {
-		kind, data, err := p.conn.Read(ctx)
-		if err != nil {
-			return
-		}
-		if kind != websocket.MessageBinary {
-			reason = "non_binary_frame"
-			return
-		}
-		frame, err := Decode(data)
-		if err != nil || frame.Kind == Open {
-			reason = "invalid_frame"
-			return
-		}
-		if err = h.forward(p, frame, data); err != nil {
-			reason = "route_rejected"
-			return
-		}
+	// CloseRead services protocol pings and closes on any client application frame.
+	<-conn.CloseRead(ctx).Done()
+}
+
+func (h *Hub) TransportReady(account, gateway, scope, service string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.gateways[gateway]
+	if p == nil || p.device.AccountID != account || p.conn == nil || (service == store.WebTransportService && !p.web) {
+		return
 	}
+	data, _ := json.Marshal(map[string]string{"kind": "transport_ready", "origin": h.config.Origin, "account_id": account, "device_id": gateway, "scope_id": scope, "service": service})
+	select {
+	case p.signals <- data:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-p.signals }()
+		ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+		defer cancel()
+		_ = p.conn.Write(ctx, websocket.MessageText, data)
+	}()
+}
+
+func HasControlProtocol(r *http.Request) bool {
+	return hasProtocol(r.Header.Values("Sec-WebSocket-Protocol"), ControlProtocol)
 }
 
 func hasProtocol(values []string, want string) bool {
@@ -392,236 +373,6 @@ func splitProtocols(v string) []string {
 	return out
 }
 
-func (h *Hub) enqueue(p *peer, f Frame) bool {
-	if p == nil || p.ctx.Err() != nil {
-		return false
-	}
-	data, err := f.Encode()
-	if err != nil {
-		return false
-	}
-	return h.queue(p, f.ChannelID, data)
-}
-
-// Caller holds Hub.mu. Queue pressure belongs to one authenticated binding.
-func (h *Hub) queue(p *peer, channel string, data []byte) bool {
-	if p.device.Role == "gateway" && p.queues != nil {
-		q, exists := p.queues[channel]
-		if !exists && len(p.queues) >= 64 {
-			if mobile := h.mobiles[channel]; mobile != nil {
-				mobile.cancel()
-			}
-			return false
-		}
-		if len(q) >= 128 {
-			if mobile := h.mobiles[channel]; mobile != nil {
-				mobile.cancel()
-			}
-			// Poison only this Noise route. Send its Close after discarding its backlog.
-			f, err := Decode(data)
-			if err == nil {
-				closing, _ := (Frame{Kind: Close, BindingID: f.BindingID, ChannelID: channel}).Encode()
-				p.queues[channel] = [][]byte{closing}
-			}
-			slog.Warn("relay_backpressure", "channel", channel, "reason", "binding_queue_full")
-			return false
-		}
-		if !exists {
-			p.order = append(p.order, channel)
-		}
-		p.queues[channel] = append(q, data)
-		select {
-		case p.wake <- struct{}{}:
-		default:
-		}
-		return true
-	}
-	select {
-	case p.out <- data:
-		return true
-	default:
-		p.cancel()
-		return false
-	}
-}
-
-func (h *Hub) forward(sender *peer, f Frame, data []byte) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if sender.ctx.Err() != nil {
-		return errors.New("peer disconnected")
-	}
-	var target *peer
-	if sender.device.Role == "gateway" {
-		target = h.mobiles[f.ChannelID]
-		if target == nil {
-			sender.expireClosed(time.Now())
-			if route, ok := sender.closed[f.ChannelID]; ok && route.binding == f.BindingID {
-				return nil
-			}
-			return errors.New("unauthorized route")
-		}
-		if target.gateway != sender || target.binding.GatewayID != sender.device.ID || target.binding.ID != f.BindingID {
-			return errors.New("unauthorized route")
-		}
-		if target.ctx.Err() != nil {
-			return nil
-		}
-	} else {
-		if f.BindingID != sender.binding.ID || f.ChannelID != sender.channel {
-			return errors.New("unauthorized route")
-		}
-		target = h.gateways[sender.binding.GatewayID]
-		if target == nil || target != sender.gateway {
-			return errors.New("gateway offline")
-		}
-	}
-	if target.ctx.Err() != nil {
-		if sender.device.Role == "gateway" {
-			return nil
-		}
-		return errors.New("peer disconnected")
-	}
-	if h.queue(target, f.ChannelID, data) {
-		if sender.device.Role == "mobile" {
-			resumed := time.Since(sender.lastRead) >= mobileActiveFor
-			sender.lastRead = time.Now()
-			if resumed && sender.presence != nil {
-				sender.presence.Reset(mobileActiveFor)
-				h.gatewayDirectoryChangedLocked(sender.device.AccountID)
-			}
-			if f.Kind == Close {
-				sender.cancel()
-			}
-		}
-		return nil
-	}
-	if sender.device.Role == "mobile" {
-		sender.cancel()
-	}
-	return nil
-}
-
-// Accessed only under Hub.mu. A tombstone is bound to this gateway connection
-// and the exact binding, so late worker frames cannot become a route elsewhere.
-func (p *peer) expireClosed(now time.Time) {
-	for len(p.retired) > 0 {
-		channel := p.retired[0]
-		if len(p.retired) <= closedRouteLimit && now.Sub(p.closed[channel].at) < closedRouteTTL {
-			break
-		}
-		delete(p.closed, channel)
-		p.retired[0] = ""
-		p.retired = p.retired[1:]
-	}
-}
-
-func (p *peer) rememberClosed(channel, binding string) {
-	now := time.Now()
-	if p.closed == nil {
-		p.closed = make(map[string]closedRoute)
-	}
-	if _, exists := p.closed[channel]; !exists {
-		p.closed[channel] = closedRoute{binding: binding, at: now}
-		p.retired = append(p.retired, channel)
-	}
-	p.expireClosed(now)
-}
-
-func (h *Hub) write(p *peer) {
-	defer p.cancel()
-	for {
-		data, err := h.next(p)
-		if err != nil {
-			return
-		}
-		{
-			ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
-			err := p.conn.Write(ctx, websocket.MessageBinary, data)
-			cancel()
-			if err != nil {
-				return
-			}
-			// Drain earlier response records before closing a mobile channel.
-			if p.device.Role == "mobile" && len(data) >= HeaderSize && data[1] == Close {
-				return
-			}
-		}
-	}
-}
-
-// Fair scheduling across bindings with a bounded burst, before socket writes.
-func (h *Hub) next(p *peer) ([]byte, error) {
-	if p.device.Role != "gateway" || p.queues == nil {
-		select {
-		case <-p.ctx.Done():
-			return nil, p.ctx.Err()
-		case data := <-p.out:
-			if err := h.pace(p, p.channel, len(data)); err != nil {
-				return nil, err
-			}
-			return data, nil
-		}
-	}
-	for {
-		h.mu.Lock()
-		now := time.Now()
-		wait := time.Second
-		for n := len(p.order); n > 0; n-- {
-			id := p.order[0]
-			p.order = p.order[1:]
-			q := p.queues[id]
-			if len(q) == 0 {
-				delete(p.queues, id)
-				delete(p.nextWrite, id)
-				continue
-			}
-			if delay := p.nextWrite[id].Sub(now); delay > 0 {
-				if delay < wait {
-					wait = delay
-				}
-				p.order = append(p.order, id)
-				continue
-			}
-			data := q[0]
-			p.queues[id] = q[1:]
-			p.order = append(p.order, id)
-			if h.config.BytesPerSecond > 0 {
-				p.nextWrite[id] = now.Add(time.Duration(len(data)) * time.Second / time.Duration(h.config.BytesPerSecond))
-			}
-			h.mu.Unlock()
-			return data, nil
-		}
-		h.mu.Unlock()
-		timer := time.NewTimer(wait)
-		select {
-		case <-p.ctx.Done():
-			timer.Stop()
-			return nil, p.ctx.Err()
-		case <-p.wake:
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
-}
-
-func (h *Hub) pace(p *peer, id string, size int) error {
-	if h.config.BytesPerSecond <= 0 {
-		return nil
-	}
-	if delay := time.Until(p.nextWrite[id]); delay > 0 {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-p.ctx.Done():
-			return p.ctx.Err()
-		case <-timer.C:
-		}
-	}
-	p.nextWrite[id] = time.Now().Add(time.Duration(size) * time.Second / time.Duration(h.config.BytesPerSecond))
-	return nil
-}
-
 func (h *Hub) review(p *peer, token string) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -646,6 +397,9 @@ func (h *Hub) review(p *peer, token string) {
 			}
 			if err == nil && p.device.Role == "mobile" {
 				_, err = h.store.Binding(ctx, p.binding.ID, p.device, true)
+				if err == nil {
+					err = h.TouchInstallation(ctx, p.device)
+				}
 			}
 			cancel()
 			if err != nil {
@@ -655,13 +409,18 @@ func (h *Hub) review(p *peer, token string) {
 					h.mu.Lock()
 					h.signalClose(p, p.binding.ID, "access_expired_or_revoked")
 					if p.device.Role == "mobile" {
-						h.signal(p.gateway, p.binding.ID, "access_expired_or_revoked")
+						h.signal(h.gateways[p.binding.GatewayID], p.binding.ID, "access_expired_or_revoked")
 					}
 					h.mu.Unlock()
 					return
 				}
 				p.cancel()
 				return
+			}
+			if p.device.Role == "mobile" {
+				h.mu.Lock()
+				p.lastRead = time.Now()
+				h.mu.Unlock()
 			}
 			next := 30 * time.Second
 			if !expiry.IsZero() && time.Until(expiry) < next {
@@ -680,20 +439,18 @@ func (h *Hub) remove(p *peer) {
 			delete(h.gateways, p.device.ID)
 			h.directoryChangedLocked(p.device.AccountID)
 		}
-		for _, m := range h.mobiles {
-			if m.binding.GatewayID == p.device.ID {
-				m.cancel()
-			}
-		}
 	} else {
 		if p.presence != nil {
 			p.presence.Stop()
-			h.gatewayDirectoryChangedLocked(p.device.AccountID)
 		}
 		delete(h.mobiles, p.channel)
-		if g := h.gateways[p.binding.GatewayID]; g != nil && g == p.gateway {
-			g.rememberClosed(p.channel, p.binding.ID)
-			h.enqueue(g, Frame{Kind: Close, BindingID: p.binding.ID, ChannelID: p.channel})
-		}
+		h.gatewayDirectoryChangedLocked(p.device.AccountID)
 	}
+}
+
+func (h *Hub) WebAvailable(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.gateways[id]
+	return p != nil && p.conn != nil && p.ctx.Err() == nil && p.web
 }

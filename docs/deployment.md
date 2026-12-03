@@ -2,7 +2,7 @@
 
 ## Official purchase QR image
 
-`GET /v1/sponsorship` returns `{ "image": "data:image/png;base64,..." }` with `Cache-Control: no-store`. It is public only in hosted mode at the official exact origin `https://bridge.waken.cloudns.be:8787`; self-host and other hosted deployments return `404 sponsorship_unavailable`. The server reads the fixed embedded `internal/api/web/sponsorship.png`, which encodes the official Xianyu purchase link. Replace that asset and rebuild the server to update the purchase destination; a desktop release is not required. Verify the decoded link before deploying a replacement.
+`GET /v1/sponsorship` returns `{ "image": "data:image/png;base64,..." }` with `Cache-Control: no-store`. It is public only in hosted mode at the official exact origin `https://bridge.apijr.xyz`; self-host and other hosted deployments return `404 sponsorship_unavailable`. The server reads the fixed embedded `internal/api/web/sponsorship.png`, which encodes the official Xianyu purchase link. Replace that asset and rebuild the server to update the purchase destination; a desktop release is not required. Verify the decoded link before deploying a replacement.
 
 Deploy this endpoint before distributing desktops that fetch purchase images. Such desktops display a loading error against older servers and do not fall back to a bundled link. The image request does not require account login or service days, and it neither issues codes nor changes entitlements.
 
@@ -40,8 +40,8 @@ support for the retired development schemas.
 System responsibilities, permission flows and known gaps are recorded in the
 [server architecture audit](../.agents/notes/implemented/architecture/2026-11-03-server-architecture-and-scope-audit.md).
 
-Commands in this document target **Linux with Docker Engine and Compose v2**.
-Docker, Caddy/ACME, filesystem mounts and recovery still require a rehearsal on
+Commands in this document target **Linux with Docker Engine and Compose 2.24.4+**.
+Docker, Nginx/ACME, filesystem mounts and recovery require a rehearsal on
 the intended host. Do not apply these commands to an existing deployment without
 an identified backup and an approved change window.
 
@@ -53,21 +53,22 @@ public certificate/deployment target. The origin has no path, user information,
 query, fragment or redundant `:443`. Origin changes create a different client
 credential scope; redirects must not carry account/device credentials elsewhere.
 
-Only Caddy publishes ports: TCP 443 for HTTPS/WebSocket relay, and optional UDP
-443 for HTTP/3. HTTP port 80 is not published and HTTP redirects are disabled.
-Automatic certificates use TLS-ALPN-01 on 443 (HTTP-01 is disabled); installations
-using a different public HTTPS port must privately provision a DNS-validated
-certificate or an appropriate DNS ACME issuer. Do not publish
-PostgreSQL or the backend's plaintext port. The Compose database network is
-internal. Other local container/host administrators remain trusted operators.
+Nginx publishes TCP 443 by default. Self-hosted HTTP-01 adds TCP 80 for ACME
+challenge files only; ordinary HTTP requests return 404 without reaching the app.
+Official DNS-01 does not publish 80. A self-hosted instance can import a certificate
+and omit 80. Follow the [TLS runbook](tls.md). Do not publish PostgreSQL or the
+backend's plaintext port. The Compose database network is internal. Other local
+container/host administrators remain trusted operators.
 
 From a fresh checkout, initialize once:
 
 ```sh
 python3 -B scripts/init_deployment.py --domain relay.example.com --admin-login admin
 docker compose config --quiet
-docker compose run --no-deps --rm --entrypoint caddy https validate --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
+
+Provision the dedicated [internal VNTS certificate](vnt.md#部署) before starting
+the stack. Only the VNTS container receives its key.
 
 The helper creates `.env` and five `.local/secrets/` files, with no secret values
 on stdout. It refuses existing targets and symlink escapes; it is not a rotation,
@@ -90,12 +91,12 @@ security guarantee. Keep `.env`, secrets, dumps and operator overlays out of Git
 container build contexts, chat and diagnostic reports. Disable shell tracing when
 handling any credential.
 
-The default edge subnet is `172.30.74.0/28` and Caddy's fixed address is
+The default edge subnet is `172.30.74.0/28` and Nginx's fixed address is
 `172.30.74.2`. If it conflicts with a host/VPN network, configure
 `BRIDGE_EDGE_SUBNET` and `BRIDGE_PROXY_IP` together before creation. Only that
-exact Caddy `/32` is trusted for client-IP forwarding; do not replace it with a
-wildcard or a broad private-network CIDR. Preserve the public Host header and use
-Caddy's normal forwarded-header handling, not client-supplied identity headers.
+exact Nginx `/32` is trusted for client-IP forwarding; do not replace it with a
+wildcard or a broad private-network CIDR. Nginx passes through Host (including any
+non-default port) and Origin, and replaces client-supplied forwarding identity.
 Outside explicit loopback development, the backend rejects plaintext account,
 web and relay requests unless the configured trusted proxy confirms HTTPS with
 `X-Forwarded-Proto: https`. The backend's internal HTTP socket is never published;
@@ -291,9 +292,12 @@ the desktop logs out or service days expire. The server checks the caller and
 binding ownership, sets consent/enabled false and cancels queued/leased jobs.
 Enabling push continues to require active access, valid sessions and entitlement.
 
-For the ordinary selfhost stack:
+After preparing the first certificate, start the ordinary selfhost stack. Include
+`-f compose.yaml -f deploy/compose.acme-http.yaml` in every Compose operation if
+using HTTP-01, or omit that overlay for imported certificates:
 
 ```sh
+docker compose run --rm --no-deps https nginx -t
 docker compose up -d --build --wait
 docker compose exec -T server /bridge-server healthcheck
 docker compose ps
@@ -301,9 +305,9 @@ docker compose ps
 
 The backend is non-root, read-only, drops capabilities and has bounded container
 logs. It migrates before accepting HTTP traffic. Its healthcheck probes database
-readiness locally, with the exact public Host and no authority headers. Caddy
-waits for that healthcheck and obtains HTTPS certificates for the configured
-hostname. External `/readyz`, certificate/hostname validity and WebSocket upgrade
+readiness locally, with the exact public Host and no authority headers. HTTPS
+Nginx waits for that healthcheck and reads the verified certificate prepared by
+the deployment helper. External `/readyz`, certificate/hostname validity and WebSocket upgrade
 must also be tested from an authorized client; local readiness does not test TLS.
 
 Open `/admin` on the configured HTTPS origin. For a new default installation,
@@ -406,6 +410,19 @@ require normal configuration and applies database changes. There is no automated
 destructive downgrade or general data-key rotation procedure. Never use
 `docker compose down --volumes` against a retained deployment.
 
+**Existing selfhost:** Keep the project name, PostgreSQL volume, `data_key`, private
+overlays and exact existing origins. Translate the prior proxy's host ports into
+`BRIDGE_HTTPS_PORT` and, when used, `BRIDGE_WEB_HTTPS_PORT`; set `BRIDGE_ORIGIN`
+explicitly for a non-default port. Keep an alternate Web hostname with
+`BRIDGE_WEB_DOMAIN` and its `BRIDGE_WEB_ORIGIN`. If a private overlay publishes
+another administrative port, retain that port on Nginx's container port 443 and
+set `BRIDGE_ADMIN_DOMAIN` and `BRIDGE_ADMIN_ORIGIN`. Provision the [internal VNTS](vnt.md)
+certificate, drop the old P2P overlays and remove native 11010 publication after
+the new transport passes acceptance. Prepare or import all
+active hostnames' certificates before replacing the ingress. Use the new Compose
+files without old proxy mounts or renewal jobs; do not rerun the initializer.
+Verify the same HTTPS URLs and an existing pairing before ending maintenance.
+
 ## 4. Backup
 
 A PostgreSQL dump is sensitive: it includes account/password hashes, entitlement,
@@ -426,9 +443,11 @@ docker compose exec -T database sh -c 'PGPASSWORD="$(cat /run/secrets/database_p
 test -s "$backup/bridge.dump"
 ```
 
-Use the hosted/other overlays when they belong to that stack. Record a checksum,
-source revision, PostgreSQL version and UTC time, and verify the dump with
-`pg_restore --list`. Do not copy a live PostgreSQL data directory as a substitute
+Use the hosted/other overlays when they belong to that stack. For the official
+cutover, pipe the dump directly to the operator's approved encryption tool without
+writing a plaintext dump. Record a checksum, source revision, PostgreSQL version
+and UTC time, and verify the encrypted backup by decrypting only into
+`pg_restore --list` and the isolated restore below. Do not copy a live PostgreSQL data directory as a substitute
 for a consistent database backup. Preserve the public configuration, relevant
 secret-store material and TLS operational state according to the host's backup
 policy. None of these backup/recovery commands has been rehearsed here.

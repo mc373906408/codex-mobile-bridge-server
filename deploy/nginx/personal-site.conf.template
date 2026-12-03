@@ -1,0 +1,40 @@
+include /etc/nginx/bridge/https.conf;
+
+server {
+    listen 443 ssl;
+    server_name ${BRIDGE_DOMAIN} ${BRIDGE_ADMIN_DOMAIN};
+
+    include /etc/nginx/bridge/proxy.conf;
+}
+
+server {
+    listen 443 ssl;
+    server_name ${PERSONAL_SITE_DOMAIN};
+    root /srv/personal-log;
+    access_log off;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Cache-Control "public, max-age=300";
+
+    location = / {
+        try_files /index.html =404;
+    }
+
+    location ~ ^/(index\.html|style\.css|favicon\.svg|public-security-badge\.(png|jpg|svg))$ {
+        try_files $uri =404;
+    }
+
+    location / {
+        return 404;
+    }
+}
+
+server {
+    listen 443 ssl;
+    server_name ${PERSONAL_SITE_APEX};
+    access_log off;
+    return 301 https://${PERSONAL_SITE_DOMAIN}$request_uri;
+}

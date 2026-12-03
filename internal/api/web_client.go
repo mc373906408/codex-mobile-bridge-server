@@ -154,7 +154,7 @@ func (a *Server) serveWebClient(w http.ResponseWriter, r *http.Request) error {
 			if err = rows.Scan(&id, &name); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{"id": id, "name": name, "online": a.Hub.Web.Online(id), "desktop_online": a.Hub.GatewayOnline(id)})
+			items = append(items, map[string]any{"id": id, "name": name, "online": a.Hub.WebAvailable(id), "desktop_online": a.Hub.GatewayOnline(id)})
 		}
 		if err = rows.Err(); err != nil {
 			return err
@@ -225,13 +225,5 @@ func (a *Server) serveWebClient(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *Server) webGatewaySocket(w http.ResponseWriter, r *http.Request) error {
-	if a.Config.WebOrigin == "" {
-		return failure{404, "web_disabled"}
-	}
-	d, token, err := a.device(r, "gateway", true)
-	if err != nil {
-		return err
-	}
-	a.Hub.Web.Serve(w, r, d, token)
-	return nil
+	return protocolUpgrade(w, r)
 }

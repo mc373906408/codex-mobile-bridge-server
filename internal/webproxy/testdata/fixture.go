@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,6 +60,17 @@ func main() {
 	if cert != "" {
 		c.WebOrigin = "https://127.0.0.1:18879"
 	}
+	apiCert, apiKey := os.Getenv("BRIDGE_VNT_FIXTURE_CERT"), os.Getenv("BRIDGE_VNT_FIXTURE_KEY")
+	if apiCert == "" || apiKey == "" {
+		log.Fatal("VNT fixture HTTPS certificate is required")
+	}
+	c.Origin = "https://127.0.0.1:18878"
+	c.VNTHelper = os.Getenv("BRIDGE_VNT_FIXTURE_HELPER")
+	c.VNTTarget = os.Getenv("BRIDGE_VNT_FIXTURE_TARGET")
+	c.VNTCertificate = os.Getenv("BRIDGE_VNT_FIXTURE_UPSTREAM_CA")
+	if c.VNTHelper == "" || c.VNTTarget == "" || c.VNTCertificate == "" {
+		log.Fatal("VNT fixture requires the verified local helper and VNTS")
+	}
 	c.DatabaseURL = u.String()
 	hash, err := security.Password("test-only-password-123")
 	must(err)
@@ -82,7 +94,9 @@ func main() {
 	done := make(chan error, 2)
 	one := &http.Server{Addr: "127.0.0.1:18878", Handler: app, ReadHeaderTimeout: 10 * time.Second}
 	two := &http.Server{Addr: "127.0.0.1:18879", Handler: app, ReadHeaderTimeout: 10 * time.Second}
-	go func() { done <- one.ListenAndServe() }()
+	listener, err := net.Listen("tcp", one.Addr)
+	must(err)
+	go func() { done <- one.ServeTLS(listener, apiCert, apiKey) }()
 	go func() {
 		if cert != "" {
 			done <- two.ListenAndServeTLS(cert, key)
@@ -93,7 +107,7 @@ func main() {
 	select {
 	case err := <-done:
 		log.Print(err)
-	case <-time.After(40 * time.Minute):
+	case <-time.After(2 * time.Hour):
 	}
 	one.Close()
 	two.Close()

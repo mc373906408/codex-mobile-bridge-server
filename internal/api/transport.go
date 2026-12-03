@@ -1,0 +1,225 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/mc373906408/codex-mobile-bridge-server/internal/store"
+	"github.com/mc373906408/codex-mobile-bridge-server/internal/transport"
+)
+
+func (a *Server) transportSession(w http.ResponseWriter, r *http.Request) error {
+	role := r.PathValue("role")
+	if role != "mobile" && role != "gateway" {
+		return store.ErrDenied
+	}
+	d, token, err := a.device(r, role, true)
+	if err != nil {
+		return err
+	}
+	id := r.PathValue("id")
+	if err = validID(id); err != nil {
+		return err
+	}
+	var scope store.TransportScope
+	var b store.Binding
+	if role == "gateway" {
+		scope, b, err = a.Store.GatewayTransport(r.Context(), id, d)
+	} else {
+		scope, b, err = a.Store.MobileTransport(r.Context(), id, d)
+	}
+	if err != nil {
+		return err
+	}
+	if role == "mobile" {
+		a.Hub.TransportReady(d.AccountID, b.GatewayID, scope.ID, scope.Service)
+	}
+	settings := transport.Settings(scope, strings.Replace(a.Config.Origin, "https://", "wss://", 1)+"/v1/transport/connect", token)
+	writeJSON(w, 200, map[string]any{"protocol": "vnt-v1", "origin": a.Config.Origin, "account_id": d.AccountID, "device_id": d.ID, "binding": b, "web_session_id": scope.WebSessionID, "web_origin": a.Config.WebOrigin, "settings": settings})
+	return nil
+}
+
+func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error {
+	if r.Header.Get("Origin") != "" || r.URL.RawQuery != "" {
+		return store.ErrDenied
+	}
+	if a.vntClient == nil {
+		return failure{503, "transport_unavailable"}
+	}
+	role := r.Header.Get("X-Bridge-Role")
+	id := r.Header.Get("X-Bridge-Scope")
+	if err := validID(id); err != nil {
+		return err
+	}
+	var d store.Device
+	var scope store.TransportScope
+	var token string
+	var err error
+	if role == "web" {
+		authorization := r.Header.Get("Authorization")
+		if !strings.HasPrefix(authorization, "Bearer ") || len(authorization) > 4096 {
+			return failure{401, "authentication_required"}
+		}
+		token = strings.TrimPrefix(authorization, "Bearer ")
+		scope, err = transport.AuthenticateWeb(r.Context(), a.Store, token)
+	} else if role == "gateway" || role == "mobile" {
+		d, token, err = a.device(r, role, true)
+		if err == nil {
+			if role == "gateway" {
+				scope, _, err = a.Store.GatewayTransport(r.Context(), id, d)
+			} else {
+				scope, _, err = a.Store.MobileTransport(r.Context(), id, d)
+			}
+		}
+	} else {
+		return store.ErrDenied
+	}
+	if err != nil {
+		return err
+	}
+	if scope.ID != id {
+		return store.ErrDenied
+	}
+	generation, err := strconv.ParseInt(r.Header.Get("X-Bridge-Generation"), 10, 64)
+	if err != nil || generation != scope.Generation {
+		return store.ErrDenied
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	release, ok := a.Hub.ReserveTransport(scope, d, cancel)
+	if !ok {
+		return failure{429, "capacity"}
+	}
+	defer release()
+	if err = a.reviewTransport(ctx, scope, token); err != nil {
+		return err
+	}
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		return nil
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(65536)
+	firstCtx, done := context.WithTimeout(ctx, 5*time.Second)
+	kind, first, err := ws.Read(firstCtx)
+	done()
+	if err != nil || kind != websocket.MessageBinary || transport.ValidateRegistration(first, scope.Group, scope.Node) != nil {
+		return nil
+	}
+	dial, stopDial := context.WithTimeout(ctx, 5*time.Second)
+	upstream, _, err := websocket.Dial(dial, a.Config.VNTTarget, &websocket.DialOptions{HTTPClient: a.vntClient, CompressionMode: websocket.CompressionDisabled})
+	stopDial()
+	if err != nil {
+		return nil
+	}
+	defer upstream.CloseNow()
+	upstream.SetReadLimit(65536)
+	write, stopWrite := context.WithTimeout(ctx, 5*time.Second)
+	err = upstream.Write(write, websocket.MessageBinary, first)
+	stopWrite()
+	if err != nil {
+		return nil
+	}
+	finished := make(chan struct{}, 3)
+	go func() {
+		defer func() { finished <- struct{}{} }()
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			check, stop := context.WithTimeout(ctx, 5*time.Second)
+			e := a.reviewTransport(check, scope, token)
+			if e == nil {
+				e = ws.Ping(check)
+			}
+			stop()
+			if e != nil {
+				return
+			}
+		}
+	}()
+	copyFrames := func(dst, src *websocket.Conn, validate bool) {
+		defer func() { finished <- struct{}{} }()
+		next := time.Now()
+		for {
+			read, stop := context.WithTimeout(ctx, 60*time.Second)
+			kind, data, e := src.Read(read)
+			stop()
+			if e != nil || kind != websocket.MessageBinary {
+				return
+			}
+			if validate && transport.ValidatePacket(data, scope.Node, scope.Peer) != nil {
+				return
+			}
+			if a.Config.BytesPerSecond > 0 {
+				now := time.Now()
+				if next.Before(now) {
+					next = now
+				}
+				next = next.Add(time.Duration(len(data)) * time.Second / time.Duration(a.Config.BytesPerSecond))
+				timer := time.NewTimer(time.Until(next))
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+			write, stop := context.WithTimeout(ctx, 10*time.Second)
+			e = dst.Write(write, kind, data)
+			stop()
+			if e != nil {
+				return
+			}
+		}
+	}
+	go copyFrames(upstream, ws, true)
+	go copyFrames(ws, upstream, false)
+	<-finished
+	cancel()
+	ws.CloseNow()
+	upstream.CloseNow()
+	<-finished
+	<-finished
+	return nil
+}
+
+func (a *Server) reviewTransport(ctx context.Context, scope store.TransportScope, token string) error {
+	var latest store.TransportScope
+	var err error
+	if scope.Role == "web" {
+		latest, err = a.Store.WebTransport(ctx, scope.GatewayID, scope.WebSessionID, scope.AccountID)
+	} else {
+		var current store.Device
+		current, err = a.Store.Device(ctx, token, scope.Role)
+		if err == nil {
+			if scope.Role == "gateway" {
+				latest, _, err = a.Store.GatewayTransport(ctx, scope.ID, current)
+			} else {
+				latest, _, err = a.Store.MobileTransport(ctx, scope.ID, current)
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if latest.ID != scope.ID || latest.Generation != scope.Generation {
+		return store.ErrDenied
+	}
+	entitlement, err := a.Store.Entitlement(ctx, scope.AccountID, a.Config.Paid())
+	if err != nil {
+		return err
+	}
+	if !entitlement.Active {
+		return failure{402, "entitlement_required"}
+	}
+	return ctx.Err()
+}

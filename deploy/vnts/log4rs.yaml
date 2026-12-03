@@ -1,0 +1,8 @@
+appenders:
+  console:
+    kind: console
+    encoder:
+      pattern: "{d} {l} {m}{n}"
+root:
+  level: warn
+  appenders: [console]

@@ -3,6 +3,7 @@
 .env.*
 .local
 .tmp
+**/target
 bin
 coverage.out
 *.key
