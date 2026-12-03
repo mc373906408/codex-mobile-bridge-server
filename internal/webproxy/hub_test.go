@@ -5,17 +5,128 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/testutil"
 )
+
+// Hold a real WebSocket frame in Write until the request has been cancelled.
+// Closing the socket still releases Write, as it would with network backpressure.
+type blockedWriteConn struct {
+	net.Conn
+	block     atomic.Bool
+	started   chan struct{}
+	release   chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (c *blockedWriteConn) Write(b []byte) (int, error) {
+	if c.block.CompareAndSwap(true, false) {
+		close(c.started)
+		select {
+		case <-c.release:
+		case <-c.closed:
+			return 0, net.ErrClosed
+		}
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *blockedWriteConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func TestPeerSendRequestCancellationKeepsSharedSocket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	received := make(chan Message, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		for {
+			_, raw, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			var m Message
+			if json.Unmarshal(raw, &m) != nil {
+				return
+			}
+			select {
+			case received <- m:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := &blockedWriteConn{Conn: raw, started: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+	defer blocked.Close()
+	ws, _, err := websocket.Dial(ctx, strings.Replace(server.URL, "http:", "ws:", 1), &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return blocked, nil }}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	p := &peer{conn: ws, ctx: ctx}
+	request, stop := context.WithCancel(ctx)
+	defer stop()
+	blocked.block.Store(true)
+	sent := make(chan error, 1)
+	go func() { sent <- p.send(request, Message{Kind: "credit", ID: 1, Count: 1}) }()
+	select {
+	case <-blocked.started:
+	case <-ctx.Done():
+		t.Fatal("frame did not reach the socket")
+	}
+	stop()
+	select {
+	case err := <-sent:
+		t.Fatalf("request cancellation interrupted the shared frame: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(blocked.release)
+	if err := <-sent; err != nil {
+		t.Fatal("in-flight frame did not finish", err)
+	}
+	if err := p.send(request, Message{Kind: "request", ID: 2}); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled request admitted another frame", err)
+	}
+	if err := p.send(ctx, Message{Kind: "request", ID: 3}); err != nil {
+		t.Fatal("another request lost its shared socket", err)
+	}
+	for _, want := range []uint64{1, 3} {
+		select {
+		case m := <-received:
+			if m.ID != want {
+				t.Fatalf("unexpected frame: got %d, want %d", m.ID, want)
+			}
+		case <-ctx.Done():
+			t.Fatal("frame not delivered", want)
+		}
+	}
+}
 
 func TestProxyLiveStreamsCancelRevocationAndUnknownWrites(t *testing.T) {
 	s := testutil.Database(t)

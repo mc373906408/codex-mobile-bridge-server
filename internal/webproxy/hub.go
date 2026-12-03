@@ -105,10 +105,16 @@ func (p *peer) send(ctx context.Context, m Message) error {
 	}
 	p.write.Lock()
 	defer p.write.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if p.conn == nil {
 		return ErrOffline
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// A cancelled WebSocket write closes the whole connection. Once a frame
+	// starts, finish it under the peer's deadline; request cancellation is sent
+	// as a separate cancel frame and must not interrupt other browser streams.
+	writeCtx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
 	defer cancel()
 	return p.conn.Write(writeCtx, kind, data)
 }
