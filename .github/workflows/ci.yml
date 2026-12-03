@@ -115,7 +115,8 @@ jobs:
           docker compose up -d --wait --wait-timeout 120 server
           docker compose run --rm --no-deps https nginx -t
           docker compose up -d --no-deps https
-          curl --retry 10 --retry-connrefused --fail --show-error --silent --noproxy '*' \
+          curl --retry 30 --retry-all-errors --retry-delay 1 --retry-max-time 45 \
+            --connect-timeout 3 --max-time 5 --fail --show-error --silent --noproxy '*' \
             --resolve relay.example.test:38443:127.0.0.1 --cacert .local/nginx/tls/current/fullchain.pem \
             https://relay.example.test:38443/readyz
       - name: Remove only this ephemeral CI stack
