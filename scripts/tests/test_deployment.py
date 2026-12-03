@@ -150,6 +150,10 @@ class ComposeIngressTests(unittest.TestCase):
     def test_selfhost_preserves_existing_origins_and_ports(self):
         defaults = self.config()
         self.assertEqual(self.public_ports(defaults), {("https", 443, 443, "tcp")})
+        backend_ip = defaults["server"]["networks"]["edge"]["ipv4_address"]
+        proxy_ip = defaults["https"]["networks"]["edge"]["ipv4_address"]
+        self.assertEqual((backend_ip, proxy_ip), ("172.30.74.3", "172.30.74.2"))
+        self.assertNotEqual(backend_ip, proxy_ip)
         services = self.config("web", "acme-http", BRIDGE_HTTPS_PORT="8443", BRIDGE_WEB_HTTPS_PORT="9443",
                                BRIDGE_ORIGIN="https://relay.example.test:8443", BRIDGE_WEB_DOMAIN="web.example.test")
         self.assertEqual(self.public_ports(services), {("https", 80, 80, "tcp"), ("https", 8443, 443, "tcp"),

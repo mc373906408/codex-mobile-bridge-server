@@ -56,9 +56,10 @@ services:
       vnts:
         condition: service_started
     networks:
-      - database
-      - edge
-      - transport
+      database: {}
+      edge:
+        ipv4_address: ${BRIDGE_SERVER_IP:-172.30.74.3}
+      transport: {}
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
