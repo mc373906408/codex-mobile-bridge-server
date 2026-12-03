@@ -115,3 +115,5 @@ docker compose -f compose.yaml -f deploy/compose.hosted.yaml \
 - [阿里云：个人网站备案快速入门](https://help.aliyun.com/zh/icp-filing/basic-icp-service/getting-started/quick-start-for-icp-filing-for-personal-websites)
 
 以上页面于 2026-11-16 核对。现行规则和实际接入范围仍以接入商与主管部门核验为准。
+
+对上述 Nginx 一次性检查命令，`run --rm` 仅适用于 HTTPS 服务尚未运行的阶段。服务已经运行时，在相同 Compose overlay 上使用 `exec -T https nginx -t`，避免第二个容器与当前代理争用固定地址。

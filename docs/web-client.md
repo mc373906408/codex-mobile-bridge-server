@@ -50,3 +50,5 @@ Go 集成测试必须设置指向隔离 PostgreSQL 的 `BRIDGE_TEST_DATABASE_URL
 复现生产 HTTP2 并发时，同时设置 `BRIDGE_WEB_FIXTURE_CERT`、`BRIDGE_WEB_FIXTURE_KEY`，Go 夹具在固定回环 18879 启用 TLS/HTTP2。桌面夹具可追加 `--request-delay-ms 500`；浏览器测试设置 `CMB_CLOUD_WEB_TLS=1`，仅为这个回环测试地址允许本机测试证书，并断言实际使用 h2。保留生产每网页会话八路限制；无延迟 HTTP/1.1 的结果不能证明启动预加载不会触发限流。此开关只属于 testdata 夹具，生产配置、证书与 API 不变。
 
 线协议见 [account-Web 协议](../protocol/web-proxy-v1.md)。
+
+对上述 Nginx 一次性检查命令，`run --rm` 仅适用于 HTTPS 服务尚未运行的阶段。服务已经运行时，在相同 Compose overlay 上使用 `exec -T https nginx -t`，避免第二个容器与当前代理争用固定地址。

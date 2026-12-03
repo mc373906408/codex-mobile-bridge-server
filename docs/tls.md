@@ -143,3 +143,5 @@ openssl x509 -in served-chain.pem -noout -fingerprint -sha256 -dates
 续签验收须看到新指纹和新有效期实际对外提供。无人值守续签可持续运行，但仍依赖 DNS 凭据权限、网络、CA、系统时钟和磁盘正常；单张证书不是永久有效。
 
 Compose 的 edge 子网为 Nginx 与后端分别固定分配 `BRIDGE_PROXY_IP`（默认 `172.30.74.2`）和 `BRIDGE_SERVER_IP`（默认 `172.30.74.3`），避免先启动后端时动态占用代理地址。自定义 `BRIDGE_EDGE_SUBNET` 时同时为两者指定该子网内互不相同的地址。
+
+固定地址的服务已运行时，管理命令使用 `docker compose exec -T server /bridge-server migrate` 或 `docker compose exec -T https nginx -t`；`docker compose run` 会创建第二个容器而与现有服务争用地址，仅用于对应服务停止时的隔离检查。

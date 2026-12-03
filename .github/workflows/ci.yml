@@ -102,7 +102,7 @@ jobs:
           docker compose build server vnts
           docker compose up -d --wait --wait-timeout 120 database vnts server
           docker compose exec -T server /bridge-server healthcheck
-          docker compose run --rm server migrate
+          docker compose exec -T server /bridge-server migrate
           result="$(docker compose exec -T database sh -c 'PGPASSWORD="$(cat /run/secrets/database_password)" psql -h 127.0.0.1 -U bridge -d bridge -Atqc "SELECT rolsuper OR rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname=current_user"')"
           test "$result" = f
       - name: Start the rendered Nginx service and verify HTTPS to the real backend

@@ -45,7 +45,7 @@ Status: implemented
 
 ## Compose 地址分配
 
-edge 子网的代理与后端分别使用固定地址，默认 `.2` 与 `.3`。只给 Nginx 固定地址时，先启动的后端可能动态占用 `.2`，导致后续 HTTPS 容器报 `Address already in use`。固定两端地址允许后端健康后再校验和启动 Nginx；自定义子网必须同步配置两个不同地址。不能靠改变启动顺序或扩大可信代理网段掩盖这个冲突。隔离 Compose 检查核对实际渲染的两端地址，GitHub 容器检查实际启动后端再启动 HTTPS。
+edge 子网的代理与后端分别使用固定地址，默认 `.2` 与 `.3`。只给 Nginx 固定地址时，先启动的后端可能动态占用 `.2`，导致后续 HTTPS 容器报 `Address already in use`。固定两端地址允许后端健康后再校验和启动 Nginx；自定义子网必须同步配置两个不同地址。不能靠改变启动顺序或扩大可信代理网段掩盖这个冲突。隔离 Compose 检查核对实际渲染的两端地址，GitHub 容器检查实际启动后端再启动 HTTPS。已运行服务的迁移复验使用 `exec -T server /bridge-server migrate`，不能用 `run` 再创建争用同一固定地址的容器；`run --rm server migrate` 仅适用于后端停止的隔离恢复流程。Nginx 已运行时同理使用 `exec -T https nginx -t`。
 
 ## Consequences
 

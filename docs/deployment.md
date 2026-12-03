@@ -483,3 +483,5 @@ policy. None of these backup/recovery commands has been rehearsed here.
 7. Record measured recovery time and the acceptance results. Production cutover,
    DNS changes, reinstating live providers and any cleanup require a separate
    approval. Recovery and load acceptance remain unverified release gates.
+
+对上述 Nginx 一次性检查命令，`run --rm` 仅适用于 HTTPS 服务尚未运行的阶段。服务已经运行时，在相同 Compose overlay 上使用 `exec -T https nginx -t`，避免第二个容器与当前代理争用固定地址。
