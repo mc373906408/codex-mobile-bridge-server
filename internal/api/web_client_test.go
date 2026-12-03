@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,22 @@ import (
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/store"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/testutil"
 )
+
+func TestWebClientBrandIcon(t *testing.T) {
+	c := testutil.Config()
+	c.WebOrigin = "https://relay.example.test:18787"
+	server := &Server{Config: c}
+
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, c.WebOrigin+"/_bridge/icon.png", nil))
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("web icon: status %d, type %q", response.Code, response.Header().Get("Content-Type"))
+	}
+	digest := sha256.Sum256(response.Body.Bytes())
+	if got := hex.EncodeToString(digest[:]); got != "46239f8855ce596ebd9f3b374c12cf2dde9f825b226fbc92ecc5b1f1d0aecce6" {
+		t.Fatalf("web icon does not match the pinned desktop asset: %s", got)
+	}
+}
 
 func TestAccountWebLoginScopeAndLogout(t *testing.T) {
 	s := testutil.Database(t)

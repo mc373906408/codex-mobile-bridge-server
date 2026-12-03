@@ -112,7 +112,7 @@ for evidence and diagnostic limitations.
 
 ## Current-schema deployment on 2026-11-04
 
-The hosted instance at `https://bridge.waken.cloudns.be:8787` now runs
+At this deployment the hosted instance at `https://bridge.waken.cloudns.be:8787` ran
 `bridge-server:current-aed977f0cef2e2fb`, built from the verified local working tree
 with Go 1.27.3 for Linux amd64. The running binary SHA256 is
 `3a6010aec363594527d5440c4549e25043d00b73c564b4ad983128f9e8666dda`.

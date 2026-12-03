@@ -1,4 +1,4 @@
-/* Shared visual language with the independent 18787 cloud entry. */
+/* Shared visual language with the account Web entry. */
 :root{color-scheme:light;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;--page:#fff;--surface:#f6f7f9;--ink:#24262b;--muted:#777d88;--line:#e9ebef;--accent:#4664ed;--accent-text:#4664ed;--accent-hover:#405bdc;--soft:#4664ed12;--good:#348563;--good-bg:#eaf5ef;--error:#b84343;--error-bg:#fdf0ef;--mono:"Cascadia Code",Consolas,monospace;color:var(--ink);background:var(--page)}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#17181c;--surface:#202228;--ink:#e4e6ed;--muted:#a0a5b1;--line:#30333c;--accent-text:#91a2ff;--soft:#4664ed20;--good:#7acda5;--good-bg:#21352d;--error:#f19c9c;--error-bg:#382326}}
 *{box-sizing:border-box}[hidden]{display:none!important}

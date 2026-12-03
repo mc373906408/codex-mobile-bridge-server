@@ -10,6 +10,8 @@ Status: implemented
 
 ## Decision
 
+[云目录事件](2026-11-29-event-driven-mobile-updates.md)在同一 Hub 内分发账号范围的失效信号，新增连接仍计入既有预算；本篇的单进程与容量验收限制继续适用。
+
 后续 [云账号 Web](../feature/2026-11-07-cloud-web-proxy.md) 扩展普通账号网站和可信云代理；本篇的服务器不见业务明文约束仅适用于手机 Noise 中继，Web 信任边界由新记录持有。
 
 服务端采用 AGPL-3.0-only 开源的 Go + PostgreSQL 单体，同一份代码支持 `hosted` 和 `selfhost`。PostgreSQL 保存账号、设备关系、服务天数和后台任务；WebSocket 中继的在线路由只保存在单个进程内。服务端不执行编码客户端会话，也不持有端到端加密的控制私钥或预览私钥。
@@ -48,7 +50,7 @@ flowchart LR
     D["桌面网关：本地可信密钥、允许连接、Noise"]
     C["编码客户端与本地文件"]
     A["管理员浏览器"]
-    T["Caddy：HTTPS / WSS"]
+    T["Nginx：HTTPS / WSS"]
     subgraph S["单个 Go 服务进程"]
         API["api：账号、资格、设备与管理接口"]
         HUB["relay.Hub：内存中的密文路由"]
@@ -201,7 +203,7 @@ WebSocket 使用 `bridge-relay-v1`，拒绝浏览器 Origin 和 URL query。帧�
 
 ## 部署、故障与已知上限
 
-部署由 Caddy、单个 server 和 PostgreSQL 组成，只有 Caddy 发布 443；数据库使用内部网络，后端不直接公开。应用校验精确 Host，并只信任配置中的代理地址对 HTTPS 的声明。SMTP、APNs 和 U-Push 是按配置启用的外部依赖，不是 selfhost 的官方代理依赖。
+部署由 Nginx、单个 server 和 PostgreSQL 组成，HTTPS 由 Nginx 发布，数据库使用内部网络，后端不直接公开。应用校验精确 Host，并只信任配置中的代理地址对 HTTPS 的声明。默认 443 与自建 HTTP 验证／自定义入口见 [Nginx 与证书方案](../../implemented/architecture/2026-11-24-nginx-acme-ingress.md)。SMTP、APNs 和 U-Push 是按配置启用的外部依赖，不是 selfhost 的官方代理依赖。
 
 无 Redis 和多节点中继是首版范围选择。即使多个 worker 能靠数据库租约分工，也不能直接增加 server 副本：网关与手机可能落在不同 Hub，在线目录及即时断开也只作用于单进程。增加副本前需要解决连接归属、路由和跨进程撤销；本篇不替这些扩展选型。
 
