@@ -58,6 +58,8 @@ Caddy 2.10.2 的 `validate` 通过标准双站点配置；Compose 2.39.2 合并�
 
 2026-11-30 官方云入口运行 `bridge-server:cloud-web-icon-20261130-46239f88`。上线候选以[目录事件版本](../architecture/2026-11-29-event-driven-mobile-updates.md)的生产归档为基线，重建旧二进制摘要一致，候选源码仅替换 `web_client_icon.png`。隔离 PostgreSQL 上 171 项 Go race 测试、`go vet` 和独立图标接口测试通过。公网 HTTPS 从 124.70.177.254 回读的 PNG 与本地新图逐字节一致，登录页两处引用及 `/readyz` 均验证通过。赞助图片、Nginx、PostgreSQL、P2P、凭据和连接上限保持原样，无新迁移。回退镜像为 `bridge-server:unified-20261130-0d718a8`，原 Compose 保留；证据位于 `.tmp/cloud-web-icon-deploy-20261130/result.json`，不替代真实账号或手机端验收。
 
+2026-12-03 请求取消修复从已验证的生产 VNT 基线构建并部署为 `bridge-server:vnt-web-cancel-20261203`；候选相对该基线只有 Web socket 取消实现、对应测试和本篇记录，完整清单保存于私有 `server-source.json`。运行容器二进制 SHA-256 为 `74e024e2fb8344c44b4fa527f178c88f19f209eb52ce8bb2daf621efd8d79ee0`，源码归档为 `629eaa899da48dce3b1d42204f3f8c5260a83f4a5ea60cd6dce22c26b6b2ba80`。Compose 只改变 server 镜像，数据库、VNTS 及入口配置沿用现有值，无新增迁移；server/database 健康检查通过。公网继续声明 `vnt-v1`，已登录浏览器取消实际 SSE 后认证读取与安装清单仍返回 200，亮暗安装清单的实际浏览器读取无错误。该现场检查补充隔离阻塞写入回归，不替代它的竞态覆盖；真实历史恢复的桌面执行连接 409 另由桌面普通启动记录持有。
+
 ## Consequences
 
 云服务处理 Web 明文，继续禁止记录正文与凭据。数据库新增用途列和最多 12 小时 Web 会话，原 native/admin 不能使用 Web 凭据。退出/撤销清理流但保留手机连接；资源缓存为 private，HTML no-store。单文件 20 MiB、每浏览器 8 流、每桌面 64 流；大传输每浏览器 1 个、每桌面 2 个。未来扩大文件上限、跨进程路由或新增 WebSocket 业务时应重审这些约束。
