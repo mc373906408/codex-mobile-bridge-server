@@ -110,7 +110,7 @@ func (s *Store) ensureTransportScope(ctx context.Context, scope TransportScope) 
 			}
 			_, err = tx.Exec(ctx, `INSERT INTO transport_scopes(id,account_id,gateway_id,binding_id,web_session_id,service,generation,authority,group_id,encrypted_key)
     VALUES($1,$2,$3,NULLIF($4,'')::uuid,NULLIF($5,'')::uuid,$6,$7,$8,$9,$10)
-    ON CONFLICT(id) DO UPDATE SET generation=EXCLUDED.generation,authority=EXCLUDED.authority,group_id=EXCLUDED.group_id,encrypted_key=EXCLUDED.encrypted_key,updated_at=clock_timestamp()`,
+    ON CONFLICT(id) DO UPDATE SET generation=EXCLUDED.generation,authority=EXCLUDED.authority,group_id=EXCLUDED.group_id,encrypted_key=EXCLUDED.encrypted_key,updated_at=clock_timestamp(),probe_expires_at=NULL,probe_phase=0`,
 				scope.ID, scope.AccountID, scope.GatewayID, scope.BindingID, scope.WebSessionID, scope.Service, scope.Generation, scope.Authority, scope.Group, encrypted)
 			return err
 		}

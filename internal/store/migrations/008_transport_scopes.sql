@@ -22,3 +22,8 @@ CREATE TABLE IF NOT EXISTS transport_scopes (
 CREATE UNIQUE INDEX IF NOT EXISTS transport_binding_scope ON transport_scopes(binding_id) WHERE binding_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS transport_web_scope ON transport_scopes(gateway_id,web_session_id) WHERE web_session_id IS NOT NULL;
 INSERT INTO transport_schema_migrations(version) VALUES(1) ON CONFLICT DO NOTHING;
+ALTER TABLE transport_scopes ADD COLUMN IF NOT EXISTS probe_level smallint NOT NULL DEFAULT 0 CHECK (probe_level BETWEEN 0 AND 6);
+ALTER TABLE transport_scopes ADD COLUMN IF NOT EXISTS probe_next_at timestamptz;
+ALTER TABLE transport_scopes ADD COLUMN IF NOT EXISTS probe_expires_at timestamptz;
+ALTER TABLE transport_scopes ADD COLUMN IF NOT EXISTS probe_phase smallint NOT NULL DEFAULT 0 CHECK (probe_phase BETWEEN 0 AND 2);
+INSERT INTO transport_schema_migrations(version) VALUES(3) ON CONFLICT DO NOTHING;

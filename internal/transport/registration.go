@@ -165,3 +165,10 @@ func ValidatePacket(data []byte, node, peer string) error {
 	}
 	return nil
 }
+
+// ProbeHandshake classifies only the two VNTS-assisted negotiation messages.
+// Call after ValidatePacket has verified the application header and its nodes.
+func ProbeHandshake(data []byte) (reply, probe bool) {
+	message := data[0] & 0x7f
+	return message == 10, message == 9 || message == 10
+}

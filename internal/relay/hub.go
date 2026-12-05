@@ -18,41 +18,45 @@ import (
 
 // A control peer never queues or forwards business frames.
 type peer struct {
-	device    store.Device
-	web       bool
-	binding   store.Binding
-	channel   string
-	conn      *websocket.Conn
-	ctx       context.Context
-	cancel    context.CancelFunc
-	lastRead  time.Time
-	gateway   *peer
-	signals   chan []byte
-	directory chan struct{}
-	presence  *time.Timer
+	device        store.Device
+	web           bool
+	notifications bool
+	binding       store.Binding
+	channel       string
+	conn          *websocket.Conn
+	ctx           context.Context
+	cancel        context.CancelFunc
+	lastRead      time.Time
+	gateway       *peer
+	signals       chan []byte
+	directory     chan struct{}
+	presence      *time.Timer
 }
 
 type Hub struct {
-	Web         *webproxy.Hub
-	mu          sync.Mutex
-	gateways    map[string]*peer
-	mobiles     map[string]*peer
-	directories map[*directoryPeer]struct{}
-	store       *store.Store
-	config      config.Config
-	transports  map[*transportPeer]struct{}
+	Web           *webproxy.Hub
+	mu            sync.Mutex
+	gateways      map[string]*peer
+	mobiles       map[string]*peer
+	directories   map[*directoryPeer]struct{}
+	store         *store.Store
+	config        config.Config
+	transports    map[*transportPeer]struct{}
+	notices       map[string]*noticeRequest
+	noticeWatches map[*NoticeWatch]struct{}
 }
 
 const ControlProtocol = "bridge-control-v1"
 
 func New(s *store.Store, c config.Config) *Hub {
-	return &Hub{Web: webproxy.New(s, c), gateways: make(map[string]*peer), mobiles: make(map[string]*peer), directories: make(map[*directoryPeer]struct{}), transports: make(map[*transportPeer]struct{}), store: s, config: c}
+	return &Hub{Web: webproxy.New(s, c), gateways: make(map[string]*peer), mobiles: make(map[string]*peer), directories: make(map[*directoryPeer]struct{}), transports: make(map[*transportPeer]struct{}), notices: make(map[string]*noticeRequest), noticeWatches: make(map[*NoticeWatch]struct{}), store: s, config: c}
 }
 
 func (h *Hub) CloseAccount(id string) {
 	h.Web.CloseAccount(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeNotices(func(w *NoticeWatch) bool { return w.device.AccountID == id })
 	h.closeTransport(func(link *transportPeer) bool { return link.scope.AccountID == id })
 	for p := range h.directories {
 		if p.device.AccountID == id {
@@ -74,6 +78,7 @@ func (h *Hub) CloseSession(id string) {
 	h.Web.CloseSession(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeNotices(func(w *NoticeWatch) bool { return w.device.SessionID == id })
 	h.closeTransport(func(link *transportPeer) bool {
 		return link.device.SessionID == id || link.scope.GatewaySession == id || link.scope.WebSessionID == id
 	})
@@ -98,6 +103,7 @@ func (h *Hub) CloseDevice(id string) {
 	h.Web.CloseDevice(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeNotices(func(w *NoticeWatch) bool { return w.device.ID == id || w.binding.GatewayID == id })
 	h.closeTransport(func(link *transportPeer) bool { return link.device.ID == id || link.scope.GatewayID == id })
 	for p := range h.directories {
 		if p.device.ID == id {
@@ -119,6 +125,7 @@ func (h *Hub) CloseDevice(id string) {
 func (h *Hub) CloseBinding(account, id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeNotices(func(w *NoticeWatch) bool { return w.device.AccountID == account && w.binding.ID == id })
 	h.closeTransport(func(link *transportPeer) bool { return link.scope.AccountID == account && link.scope.BindingID == id })
 	for _, p := range h.gateways {
 		if p.device.AccountID == account {
@@ -175,6 +182,7 @@ func (h *Hub) Shutdown() {
 	h.Web.Shutdown()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closeNotices(func(*NoticeWatch) bool { return true })
 	h.closeTransport(func(*transportPeer) bool { return true })
 	for p := range h.directories {
 		p.cancel()
@@ -190,6 +198,10 @@ func (h *Hub) Status() (int, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.gateways), len(h.mobiles)
+}
+
+func (h *Hub) connectionsLocked() int {
+	return len(h.gateways) + len(h.mobiles) + len(h.directories) + len(h.transports) + len(h.noticeWatches)
 }
 
 func (h *Hub) GatewayOnline(id string) bool {
@@ -247,9 +259,10 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b st
 	p := &peer{device: d, binding: b, channel: channel, ctx: ctx, cancel: cancel, signals: make(chan []byte, 16), lastRead: time.Now(), web: r.Header.Get("X-Bridge-Web") == "enabled"}
 	if d.Role == "gateway" {
 		p.directory = make(chan struct{}, 1)
+		p.notifications = r.Header.Get("X-Bridge-Notifications") == "bridge-notifications-v1"
 	}
 	h.mu.Lock()
-	if len(h.gateways)+len(h.mobiles)+len(h.directories)+len(h.transports) >= h.config.MaxConnections {
+	if h.connectionsLocked() >= h.config.MaxConnections {
 		h.mu.Unlock()
 		http.Error(w, "capacity", 429)
 		return

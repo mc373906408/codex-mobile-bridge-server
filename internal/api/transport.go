@@ -12,6 +12,8 @@ import (
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/transport"
 )
 
+const probePolicy = "bridge-probe-backoff-v1"
+
 func (a *Server) transportSession(w http.ResponseWriter, r *http.Request) error {
 	role := r.PathValue("role")
 	if role != "mobile" && role != "gateway" {
@@ -39,7 +41,51 @@ func (a *Server) transportSession(w http.ResponseWriter, r *http.Request) error 
 		a.Hub.TransportReady(d.AccountID, b.GatewayID, scope.ID, scope.Service)
 	}
 	settings := transport.Settings(scope, strings.Replace(a.Config.Origin, "https://", "wss://", 1)+"/v1/transport/connect", token)
-	writeJSON(w, 200, map[string]any{"protocol": "vnt-v1", "origin": a.Config.Origin, "account_id": d.AccountID, "device_id": d.ID, "binding": b, "web_session_id": scope.WebSessionID, "web_origin": a.Config.WebOrigin, "settings": settings})
+	result := map[string]any{"protocol": "vnt-v1", "origin": a.Config.Origin, "account_id": d.AccountID, "device_id": d.ID, "binding": b, "web_session_id": scope.WebSessionID, "web_origin": a.Config.WebOrigin, "settings": settings}
+	if scope.Service == store.MobileTransportService && b.Status == "active" {
+		result["probe_policy"] = probePolicy
+	}
+	writeJSON(w, 200, result)
+	return nil
+}
+
+func (a *Server) transportProbe(w http.ResponseWriter, r *http.Request) error {
+	role, id := r.PathValue("role"), r.PathValue("id")
+	if role != "mobile" {
+		return store.ErrDenied
+	}
+	if err := validID(id); err != nil {
+		return err
+	}
+	device, _, err := a.device(r, role, true)
+	if err != nil {
+		return err
+	}
+	var input struct {
+		Generation int64  `json:"generation"`
+		Policy     string `json:"policy"`
+	}
+	if err = body(w, r, &input); err != nil {
+		return err
+	}
+	if input.Policy != probePolicy {
+		return bad("invalid_probe_policy")
+	}
+	scope, binding, err := a.Store.MobileTransport(r.Context(), id, device)
+	if err != nil {
+		return err
+	}
+	if input.Generation != scope.Generation {
+		return store.ErrConflict
+	}
+	if binding.Status != "active" {
+		return store.ErrDenied
+	}
+	grant, err := a.Store.ClaimTransportProbe(r.Context(), scope)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, grant)
 	return nil
 }
 
@@ -149,6 +195,7 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 	copyFrames := func(dst, src *websocket.Conn, validate bool) {
 		defer func() { finished <- struct{}{} }()
 		next := time.Now()
+		var probeCheck time.Time
 		for {
 			read, stop := context.WithTimeout(ctx, 60*time.Second)
 			kind, data, e := src.Read(read)
@@ -156,8 +203,23 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 			if e != nil || kind != websocket.MessageBinary {
 				return
 			}
-			if validate && transport.ValidatePacket(data, scope.Node, scope.Peer) != nil {
-				return
+			if validate {
+				if transport.ValidatePacket(data, scope.Node, scope.Peer) != nil {
+					return
+				}
+				if reply, probe := transport.ProbeHandshake(data); probe {
+					now := time.Now()
+					if now.Before(probeCheck) {
+						continue
+					}
+					probeCheck = now.Add(time.Second)
+					check, stop := context.WithTimeout(ctx, time.Second)
+					allowed, _ := a.Store.AdvanceTransportProbe(check, scope, reply)
+					stop()
+					if !allowed {
+						continue
+					}
+				}
 			}
 			if a.Config.BytesPerSecond > 0 {
 				now := time.Now()

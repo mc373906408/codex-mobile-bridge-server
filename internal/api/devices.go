@@ -11,6 +11,7 @@ import (
 
 func (a *Server) deviceRoutes() {
 	a.handle("POST /v1/transport/{role}/{id}", a.transportSession)
+	a.handle("POST /v1/transport/{role}/{id}/probe", a.transportProbe)
 	a.handle("GET /v1/transport/connect", a.transportConnect)
 	a.handle("GET /v1/gateways", a.gateways)
 	a.handle("POST /v1/gateways/enroll", func(w http.ResponseWriter, r *http.Request) error { return a.enroll(w, r, "gateway") })
@@ -34,6 +35,7 @@ func (a *Server) deviceRoutes() {
 	a.handle("POST /v1/push/jobs", a.pushJob)
 	a.handle("POST /v1/push/ack", a.ack)
 	a.handle("POST /v1/push/cancel", a.cancelPush)
+	a.notificationRoutes()
 }
 func (a *Server) enroll(w http.ResponseWriter, r *http.Request, role string) error {
 	p, err := a.principal(r)

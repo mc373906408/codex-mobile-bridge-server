@@ -14,7 +14,7 @@ type transportPeer struct {
 func (h *Hub) ReserveTransport(scope store.TransportScope, device store.Device, cancel context.CancelFunc) (func(), bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.gateways)+len(h.mobiles)+len(h.directories)+len(h.transports) >= h.config.MaxConnections {
+	if h.connectionsLocked() >= h.config.MaxConnections {
 		return nil, false
 	}
 	count := 0

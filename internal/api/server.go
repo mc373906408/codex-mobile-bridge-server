@@ -140,10 +140,13 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 func body(w http.ResponseWriter, r *http.Request, out any) error {
+	return bodyLimit(w, r, out, 64*1024)
+}
+func bodyLimit(w http.ResponseWriter, r *http.Request, out any, limit int64) error {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		return bad("json_required")
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil {
@@ -432,8 +435,9 @@ func (a *Server) capabilities(w http.ResponseWriter, r *http.Request) error {
 		"web_client":     map[string]any{"enabled": a.Config.WebOrigin != "", "origin": a.Config.WebOrigin, "protocol": "bridge-web-proxy-v1"},
 		"password_reset": a.Config.MailEnabled(), "entitlement_required": a.Config.Paid(), "transport": map[string]any{"protocol": "vnt-v1", "control": relay.ControlProtocol, "web": a.Config.WebOrigin != "" && a.Config.VNTHelper != "" && a.vntClient != nil, "enabled": a.vntClient != nil},
 		"control_noise": "Noise_KK_25519_ChaChaPoly_BLAKE2s", "preview_noise": "Noise_K_25519_ChaChaPoly_BLAKE2s",
-		"pairing_method":   "desktop_qr_v1",
-		"directory_events": "bridge-directory-v1", "device_discovery": "account_directory_v2", "binding_access": "desktop_switch_v1",
+		"pairing_method":    "desktop_qr_v1",
+		"notification_feed": "bridge-notifications-v1",
+		"directory_events":  "bridge-directory-v1", "device_discovery": "account_directory_v2", "binding_access": "desktop_switch_v1",
 		"push": map[string]any{"umeng": a.Config.UmengEnabled(), "apns": a.Config.APNSEnabled(), "umeng_app_id": a.Config.Umeng.AppKey, "apns_app_id": a.Config.APNS.Topic}})
 	return nil
 }
