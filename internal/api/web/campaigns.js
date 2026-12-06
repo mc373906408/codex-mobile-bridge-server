@@ -33,7 +33,7 @@ globalThis.createRegistrationCampaigns = function ({ document, t, request, page,
   function lock(value) {
     busy = value;
     root.querySelectorAll("button").forEach(node => node.disabled = value);
-    get("campaign-new").disabled = value || !loaded || records.some(row => row.status !== "ended");
+    get("campaign-new").disabled = value || !loaded;
   }
   async function change(row, action) {
     if (!confirm(t(action === "activate" ? "campaign_confirm_activate" : "campaign_confirm_stop", { name: row.name }))) return;
@@ -70,19 +70,21 @@ globalThis.createRegistrationCampaigns = function ({ document, t, request, page,
       const status = element("div", t(`campaign_state_${row.status}`));
       if (row.end_reason) status.append(element("p", t(`campaign_reason_${row.end_reason}`), "fine"));
       const schedule = element("div", row.starts_at ? date(row.starts_at) : t("campaign_on_activation"));
-      schedule.append(element("p", row.ends_at ? date(row.ends_at) : t("campaign_no_end"), "fine"));
+      const ends = row.effective_ends_at ?? row.ends_at;
+      schedule.append(element("p", ends ? date(ends) : t("campaign_no_end"), "fine"));
+      if (row.scheduled_end_reason === "replaced" && row.status !== "ended") schedule.append(element("p", t("campaign_ends_on_replacement"), "fine"));
       const stats = element("div", t("campaign_stats", { count: row.granted_count, days: row.granted_days }));
       stats.append(element("p", row.remaining_grants == null ? t("campaign_unlimited") : t("campaign_remaining", { count: row.remaining_grants }), "fine"));
       tableRow(parent, [["campaign_name", identity(row.name, t("code_days_value", { days: row.days }))], ["status_column", status], ["campaign_schedule", schedule], ["campaign_statistics", stats], ["actions_column", controls]]);
     });
     if (!rows.length) empty(parent, 5);
-    const current = rows.find(row => row.status !== "ended");
     if (editing) {
       const activeEdit = rows.find(row => row.id === editing);
       if (!activeEdit || activeEdit.status !== "draft") hideEditor();
       else if (!dirty) editor(activeEdit);
-    } else if (editing === "" && current) hideEditor();
-    if (!initialized && current?.status === "draft") editor(current);
+    }
+    const draft = rows.find(row => row.status === "draft");
+    if (!initialized && draft) editor(draft);
     loaded = initialized = true; lock(busy);
   }
   async function load(more = false) {
@@ -94,7 +96,7 @@ globalThis.createRegistrationCampaigns = function ({ document, t, request, page,
     const row = records.find(row => row.id === selected?.id) || records[0];
     if (row) await select(row); else await loadGrants();
   }
-  get("campaign-new").addEventListener("click", () => { if (!busy && loaded && !records.some(row => row.status !== "ended")) editor(null); });
+  get("campaign-new").addEventListener("click", () => { if (!busy && loaded) editor(null); });
   get("campaign-cancel").addEventListener("click", hideEditor);
   get("campaigns-more").addEventListener("click", () => load(true).catch(error => notice(error.message, true)));
   get("campaign-grants-more").addEventListener("click", () => loadGrants(true).catch(error => notice(error.message, true)));

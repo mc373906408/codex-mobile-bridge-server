@@ -6,6 +6,7 @@ import (
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/store"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/testutil"
 )
@@ -34,7 +35,6 @@ func TestRegistrationCampaignAdministrationLifecycle(t *testing.T) {
 		t.Fatal(rows)
 	}
 	expectStatus(t, webRequest(t, a, "PATCH", base+"/"+id, in, headers, cookie), 409, "registration_campaign_locked")
-	expectStatus(t, webRequest(t, a, "POST", base, in, headers, cookie), 409, "registration_campaign_already_open")
 	for range 2 {
 		expectStatus(t, webRequest(t, a, "POST", base+"/"+id+"/stop", map[string]any{}, headers, cookie), 200, "")
 	}
@@ -71,6 +71,69 @@ func TestRegistrationCampaignAdministrationLifecycle(t *testing.T) {
 	expectStatus(t, w, 200, "")
 	if strings.Contains(w.Body.String(), "campaign-management") || strings.Contains(w.Body.String(), "/assets/campaigns.js") {
 		t.Fatal("selfhost exposes campaign UI")
+	}
+}
+
+func TestRegistrationCampaignScheduleAPI(t *testing.T) {
+	s := testutil.Database(t)
+	a, admin, tokens, cookie := managementFixture(t, s)
+	a.Config.Mode = "hosted"
+	ctx := context.Background()
+	base := "/v1/admin/registration-campaigns"
+	headers := csrfHeaders(a, tokens.CSRF)
+	rows, _ := pageItems(t, a, cookie, base, "campaigns")
+	old := rows[0]["id"].(string)
+	expectStatus(t, webRequest(t, a, "POST", base+"/"+old+"/activate", map[string]any{}, headers, cookie), 200, "")
+	start, end := time.Now().UTC().Add(time.Hour).Truncate(time.Second), time.Now().UTC().Add(2*time.Hour).Truncate(time.Second)
+	input := map[string]any{"name": "next period", "days": 3, "starts_at": start, "ends_at": end}
+	w := webRequest(t, a, "POST", base, input, headers, cookie)
+	expectStatus(t, w, 201, "")
+	var next store.RegistrationCampaign
+	if err := json.Unmarshal(w.Body.Bytes(), &next); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, webRequest(t, a, "POST", base+"/"+next.ID+"/activate", map[string]any{}, headers, cookie), 200, "")
+	rows, _ = pageItems(t, a, cookie, base, "campaigns")
+	for _, row := range rows {
+		if row["id"] == old {
+			deadline, err := time.Parse(time.RFC3339Nano, row["effective_ends_at"].(string))
+			if err != nil || row["status"] != "running" || row["ends_at"] != nil || !deadline.Equal(start) || row["scheduled_end_reason"] != "replaced" {
+				t.Fatal("current campaign schedule is wrong", row)
+			}
+		} else if row["id"] == next.ID && row["status"] != "scheduled" {
+			t.Fatal("future campaign was activated early", row)
+		}
+	}
+	duplicate, err := s.CreateRegistrationCampaign(ctx, admin, store.CampaignInput{Name: "duplicate start", Days: 7, StartsAt: &start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, webRequest(t, a, "POST", base+"/"+duplicate.ID+"/activate", map[string]any{}, headers, cookie), 409, "registration_campaign_start_conflict")
+	// Place the schedule boundary in the past without a write through the campaign
+	// service: the GET must derive the transition even without registration traffic.
+	if _, err = s.Pool.Exec(ctx, "UPDATE registration_campaigns SET starts_at=statement_timestamp()-interval '2 hours' WHERE id=$1", old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Pool.Exec(ctx, "UPDATE registration_campaigns SET starts_at=statement_timestamp()-interval '1 hour' WHERE id=$1", next.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = pageItems(t, a, cookie, base, "campaigns")
+	for _, row := range rows {
+		if row["id"] == old && (row["status"] != "ended" || row["end_reason"] != "replaced") {
+			t.Fatal("read missed replacement boundary", row)
+		}
+		if row["id"] == next.ID && row["status"] != "running" {
+			t.Fatal("scheduled campaign did not start", row)
+		}
+	}
+	if _, err = s.Pool.Exec(ctx, "UPDATE registration_campaigns SET ends_at=statement_timestamp()-interval '1 second' WHERE id=$1", next.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = pageItems(t, a, cookie, base, "campaigns")
+	for _, row := range rows {
+		if row["id"] != duplicate.ID && row["status"] != "ended" {
+			t.Fatal("expired successor revived old campaign", row)
+		}
 	}
 }
 

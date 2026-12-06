@@ -11,7 +11,7 @@ import (
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/security"
 )
 
-var ErrCampaignOpen = errors.New("registration campaign already open")
+var ErrCampaignStartConflict = errors.New("registration campaign start time already scheduled")
 var ErrCampaignState = errors.New("registration campaign rules are locked")
 var ErrCampaignInput = errors.New("invalid registration campaign")
 
@@ -37,8 +37,9 @@ type RegistrationCampaign struct {
 
 const campaignColumns = `id::text,name,days,starts_at,ends_at,max_grants,state,granted_count,activated_at,ended_at,end_reason,created_at,updated_at`
 
-func scanCampaign(row pgx.Row) (c RegistrationCampaign, err error) {
-	err = row.Scan(&c.ID, &c.Name, &c.Days, &c.StartsAt, &c.EndsAt, &c.MaxGrants, &c.State, &c.GrantedCount, &c.ActivatedAt, &c.EndedAt, &c.EndReason, &c.CreatedAt, &c.UpdatedAt)
+func scanCampaign(row pgx.Row, extra ...any) (c RegistrationCampaign, err error) {
+	fields := []any{&c.ID, &c.Name, &c.Days, &c.StartsAt, &c.EndsAt, &c.MaxGrants, &c.State, &c.GrantedCount, &c.ActivatedAt, &c.EndedAt, &c.EndReason, &c.CreatedAt, &c.UpdatedAt}
+	err = row.Scan(append(fields, extra...)...)
 	return
 }
 
@@ -70,12 +71,8 @@ func databaseTime(ctx context.Context, tx pgx.Tx) (now time.Time, err error) {
 	return
 }
 
-func endCampaign(ctx context.Context, tx pgx.Tx, c *RegistrationCampaign, reason string, now time.Time, actor Principal) error {
+func endCampaign(ctx context.Context, tx pgx.Tx, c *RegistrationCampaign, reason string, ended, now time.Time, actor Principal) error {
 	before := *c
-	ended := now
-	if reason == "expired" && c.EndsAt != nil {
-		ended = *c.EndsAt
-	}
 	c.State, c.EndReason, c.EndedAt, c.UpdatedAt = "ended", &reason, &ended, now
 	if _, err := tx.Exec(ctx, `UPDATE registration_campaigns SET state='ended',end_reason=$2,ended_at=$3,updated_at=$4 WHERE id=$1`, c.ID, reason, ended, now); err != nil {
 		return err
@@ -84,21 +81,43 @@ func endCampaign(ctx context.Context, tx pgx.Tx, c *RegistrationCampaign, reason
 		Before: map[string]any{"state": before.State}, After: map[string]any{"state": c.State, "reason": reason, "granted_count": c.GrantedCount}})
 }
 
-func settleCampaign(ctx context.Context, tx pgx.Tx, c *RegistrationCampaign, now time.Time) error {
-	if c.State != "enabled" {
-		return nil
+// Call under lockCampaigns. Snapshot all due endings before updating any row:
+// removing an expired successor first would make its predecessor appear eligible again.
+func settleCampaigns(ctx context.Context, tx pgx.Tx, now time.Time) error {
+	rows, err := tx.Query(ctx, "SELECT "+campaignColumns+`,effective_ends_at,scheduled_end_reason
+		FROM registration_campaign_schedule WHERE state='enabled' ORDER BY starts_at`)
+	if err != nil {
+		return err
 	}
-	reason := ""
-	if c.EndsAt != nil && !now.Before(*c.EndsAt) {
-		reason = "expired"
+	type ending struct {
+		campaign RegistrationCampaign
+		reason   string
+		at       time.Time
 	}
-	if c.MaxGrants != nil && c.GrantedCount >= *c.MaxGrants {
-		reason = "exhausted"
+	var endings []ending
+	for rows.Next() {
+		var deadline *time.Time
+		var reason string
+		c, err := scanCampaign(rows, &deadline, &reason)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		if deadline != nil && !now.Before(*deadline) {
+			endings = append(endings, ending{c, reason, *deadline})
+		} else if c.MaxGrants != nil && c.GrantedCount >= *c.MaxGrants {
+			endings = append(endings, ending{c, "exhausted", now})
+		}
 	}
-	if reason == "" {
-		return nil
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	return endCampaign(ctx, tx, c, reason, now, Principal{})
+	for _, entry := range endings {
+		if err := endCampaign(ctx, tx, &entry.campaign, entry.reason, entry.at, now, Principal{}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) CreateRegistrationCampaign(ctx context.Context, actor Principal, in CampaignInput) (out RegistrationCampaign, err error) {
@@ -112,21 +131,12 @@ func (s *Store) CreateRegistrationCampaign(ctx context.Context, actor Principal,
 		if err := lockCampaigns(ctx, tx); err != nil {
 			return err
 		}
-		current, err := scanCampaign(tx.QueryRow(ctx, "SELECT "+campaignColumns+" FROM registration_campaigns WHERE state<>'ended' FOR UPDATE"))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		now, err := databaseTime(ctx, tx)
+		if err != nil {
 			return err
 		}
-		now, e := databaseTime(ctx, tx)
-		if e != nil {
-			return e
-		}
-		if err == nil {
-			if err = settleCampaign(ctx, tx, &current, now); err != nil {
-				return err
-			}
-			if current.State != "ended" {
-				return ErrCampaignOpen
-			}
+		if err = settleCampaigns(ctx, tx, now); err != nil {
+			return err
 		}
 		id, err := security.ID()
 		if err != nil {
@@ -157,16 +167,15 @@ func (s *Store) ChangeRegistrationCampaign(ctx context.Context, actor Principal,
 		if err := lockCampaigns(ctx, tx); err != nil {
 			return err
 		}
-		var err error
-		out, err = scanCampaign(tx.QueryRow(ctx, "SELECT "+campaignColumns+" FROM registration_campaigns WHERE id=$1 FOR UPDATE", id))
-		if err != nil {
-			return err
-		}
 		now, err := databaseTime(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if err = settleCampaign(ctx, tx, &out, now); err != nil {
+		if err = settleCampaigns(ctx, tx, now); err != nil {
+			return err
+		}
+		out, err = scanCampaign(tx.QueryRow(ctx, "SELECT "+campaignColumns+" FROM registration_campaigns WHERE id=$1 FOR UPDATE", id))
+		if err != nil {
 			return err
 		}
 		before := out
@@ -175,7 +184,7 @@ func (s *Store) ChangeRegistrationCampaign(ctx context.Context, actor Principal,
 			if out.State == "ended" {
 				return nil
 			}
-			return endCampaign(ctx, tx, &out, "stopped", now, actor)
+			return endCampaign(ctx, tx, &out, "stopped", now, now, actor)
 		case "activate":
 			if out.State == "enabled" {
 				return nil
@@ -187,8 +196,16 @@ func (s *Store) ChangeRegistrationCampaign(ctx context.Context, actor Principal,
 			if out.EndsAt != nil && !out.EndsAt.After(now) {
 				return ErrCampaignInput
 			}
-			if out.StartsAt == nil {
+			if out.StartsAt == nil || out.StartsAt.Before(now) {
 				out.StartsAt = &now
+			}
+			var exists bool
+			if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM registration_campaigns WHERE state='enabled' AND starts_at=$1)", out.StartsAt).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				conflict = ErrCampaignStartConflict
+				return nil
 			}
 			out.State, out.ActivatedAt = "enabled", &now
 		case "edit":
@@ -206,7 +223,10 @@ func (s *Store) ChangeRegistrationCampaign(ctx context.Context, actor Principal,
 		if err != nil {
 			return err
 		}
-		return RecordAudit(ctx, tx, AuditEvent{ActorID: actor.ID, SessionID: actor.SessionID, Action: "campaign." + action, TargetID: id, Before: map[string]any{"campaign": before}, After: map[string]any{"campaign": out}})
+		if err = RecordAudit(ctx, tx, AuditEvent{ActorID: actor.ID, SessionID: actor.SessionID, Action: "campaign." + action, TargetID: id, Before: map[string]any{"campaign": before}, After: map[string]any{"campaign": out}}); err != nil {
+			return err
+		}
+		return settleCampaigns(ctx, tx, now)
 	})
 	if err == nil {
 		err = conflict
@@ -219,22 +239,19 @@ func grantRegistrationTrial(ctx context.Context, tx pgx.Tx, account string) erro
 	if err := lockCampaigns(ctx, tx); err != nil {
 		return err
 	}
-	c, err := scanCampaign(tx.QueryRow(ctx, "SELECT "+campaignColumns+" FROM registration_campaigns WHERE state<>'ended' FOR UPDATE"))
+	now, err := databaseTime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err = settleCampaigns(ctx, tx, now); err != nil {
+		return err
+	}
+	c, err := scanCampaign(tx.QueryRow(ctx, "SELECT "+campaignColumns+" FROM registration_campaigns WHERE state='enabled' AND starts_at<=$1 ORDER BY starts_at DESC LIMIT 1 FOR UPDATE", now))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
-	}
-	now, err := databaseTime(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if err = settleCampaign(ctx, tx, &c, now); err != nil {
-		return err
-	}
-	if c.State != "enabled" || c.StartsAt == nil || now.Before(*c.StartsAt) {
-		return nil
 	}
 	id, err := security.ID()
 	if err != nil {
@@ -255,5 +272,5 @@ func grantRegistrationTrial(ctx context.Context, tx pgx.Tx, account string) erro
 		Before: map[string]any{"expires_at": nil}, After: map[string]any{"campaign_id": c.ID, "days": c.Days, "granted_at": now, "expires_at": expires}}); err != nil {
 		return err
 	}
-	return settleCampaign(ctx, tx, &c, now)
+	return settleCampaigns(ctx, tx, now)
 }

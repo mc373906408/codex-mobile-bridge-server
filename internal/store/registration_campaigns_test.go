@@ -71,8 +71,8 @@ func TestRegistrationCampaignMigrationAndDraftDoNotGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Recreate the deployed 004 shape in this isolated schema, then upgrade twice.
-	if _, err := s.Pool.Exec(ctx, `DROP TABLE registration_campaign_grants; DROP FUNCTION preserve_registration_grant(); DROP TABLE registration_campaigns;
-		DELETE FROM schema_migrations WHERE name='005_registration_campaigns.sql'`); err != nil {
+	if _, err := s.Pool.Exec(ctx, `DROP VIEW registration_campaign_schedule; DROP TABLE registration_campaign_grants; DROP FUNCTION preserve_registration_grant(); DROP TABLE registration_campaigns;
+		DELETE FROM schema_migrations WHERE name IN ('005_registration_campaigns.sql','009_registration_campaign_schedule.sql')`); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -244,8 +244,8 @@ func TestRegistrationCampaignDatesStopAndImmutableRules(t *testing.T) {
 	if _, err := s.ChangeRegistrationCampaign(ctx, p, id, "activate", store.CampaignInput{}); err != nil {
 		t.Fatal("activation retry", err)
 	}
-	if _, err := s.CreateRegistrationCampaign(ctx, p, store.CampaignInput{Name: "overlap", Days: 7}); !errors.Is(err, store.ErrCampaignOpen) {
-		t.Fatal(err)
+	if _, err := s.CreateRegistrationCampaign(ctx, p, store.CampaignInput{Name: "next draft", Days: 7}); err != nil {
+		t.Fatal("scheduled campaign blocked draft creation", err)
 	}
 	if _, err := s.Pool.Exec(ctx, "UPDATE registration_campaigns SET starts_at=clock_timestamp() WHERE id=$1", id); err != nil {
 		t.Fatal(err)
@@ -357,20 +357,25 @@ func TestRegistrationCampaignConcurrentCreationAndDatabaseConstraint(t *testing.
 		go func() {
 			defer wg.Done()
 			_, err := s.CreateRegistrationCampaign(ctx, actors[i%len(actors)], store.CampaignInput{Name: "next", Days: 7})
-			if err != nil && !errors.Is(err, store.ErrCampaignOpen) {
+			if err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
 	var count int
-	if err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM registration_campaigns WHERE state<>'ended'").Scan(&count); err != nil || count != 1 {
+	if err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM registration_campaigns WHERE state='draft'").Scan(&count); err != nil || count != 10 {
 		t.Fatal(count, err)
 	}
-	_, err := s.Pool.Exec(ctx, "INSERT INTO registration_campaigns(id,name,days) VALUES(gen_random_uuid(),'bypass',7)")
+	start := time.Now().Add(time.Hour)
+	_, err := s.Pool.Exec(ctx, "INSERT INTO registration_campaigns(id,name,days,state,starts_at,activated_at) VALUES(gen_random_uuid(),'first',7,'enabled',$1,clock_timestamp())", start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Pool.Exec(ctx, "INSERT INTO registration_campaigns(id,name,days,state,starts_at,activated_at) VALUES(gen_random_uuid(),'bypass',7,'enabled',$1,clock_timestamp())", start)
 	var pe *pgconn.PgError
-	if !errors.As(err, &pe) || pe.ConstraintName != "registration_campaign_single_open" {
-		t.Fatal("missing single-open database constraint", err)
+	if !errors.As(err, &pe) || pe.ConstraintName != "registration_campaign_enabled_start" {
+		t.Fatal("missing unique enabled start constraint", err)
 	}
 }
 

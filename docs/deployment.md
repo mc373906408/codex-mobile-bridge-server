@@ -167,15 +167,17 @@ server does not recreate, enable or reset it. Upgrading does not start the offer
 
 In the administrator console, open **Registration campaigns** (注册活动):
 
-1. Edit the draft name, days (1–3650), start time, optional end time and optional
-   total places. A blank start means activation time; a blank end or quota means
+1. Create or edit a draft name, days (1–3650), start time, optional end time and optional
+   total places. Multiple drafts and future campaigns are allowed. A blank or past start means activation time; a blank end or quota means
    unlimited. Inputs and displayed dates use the browser timezone shown in the panel.
 2. Save, then activate the saved rules. They become immutable. A future start shows
    Scheduled; the server uses its database UTC clock, including the start and
    excluding the end. An elapsed end date cannot be activated.
-3. Stop permanently, or allow the end date/quota to end the campaign. Only then
-   can the next draft be created. Drafts and scheduled campaigns also occupy the
-   single unfinished slot. Ended campaigns cannot be resumed or edited.
+3. The next enabled campaign automatically replaces the previous one at its start
+   time. Drafts do not interrupt a running campaign. The configured end date or
+   quota can end it sooner. Cancelling a future campaign restores the previous
+   campaign's original deadline; cancelling one that has started never resumes
+   an ended predecessor. Ended campaigns cannot be resumed or edited.
 4. Inspect recipient counts, total issued days, remaining places, end reason and
    paginated grant records. History contains the actual days, grant time and expiry
    for each account and cannot be edited or deleted.
@@ -205,10 +207,14 @@ optional values are null, timestamps are RFC 3339 with an offset. PATCH sends th
 complete rule set. Lists accept the existing `limit`/`cursor` scheme and return
 `campaigns` or `grants` with `next_cursor`; cursors cannot cross campaigns. Lists
 derive `status` (`draft`, `scheduled`, `running`, `ended`) from the database clock;
-the stored lifecycle `state` may remain enabled until a write settles expiry.
-Creation settles expired campaigns synchronously, so no background timer is required
-to release the slot. Repeated activation/stop does not duplicate transitions or audit.
-State conflicts return HTTP 409 with `registration_campaign_already_open` or
+the stored lifecycle `state` may remain enabled until a write settles expiry or
+replacement. `effective_ends_at` is the earlier of the configured deadline and the
+next enabled start; `scheduled_end_reason` identifies expiry or replacement.
+Migration `009_registration_campaign_schedule.sql` replaces the single-open index
+with unique enabled start times and a shared schedule view, retaining existing
+campaigns and grants. Reads and registration use the same schedule without a
+background timer. Repeated activation/stop does not duplicate transitions or audit.
+State conflicts return HTTP 409 with `registration_campaign_start_conflict` or
 `registration_campaign_locked`; invalid rules return HTTP 400
 `invalid_registration_campaign`. Selfhost hides the section and returns HTTP 404
 `registration_campaigns_disabled` for authenticated administrator calls.

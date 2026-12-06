@@ -19,8 +19,8 @@ func campaignError(err error) error {
 	switch {
 	case errors.Is(err, store.ErrCampaignInput):
 		return bad("invalid_registration_campaign")
-	case errors.Is(err, store.ErrCampaignOpen):
-		return failure{409, "registration_campaign_already_open"}
+	case errors.Is(err, store.ErrCampaignStartConflict):
+		return failure{409, "registration_campaign_start_conflict"}
 	case errors.Is(err, store.ErrCampaignState):
 		return failure{409, "registration_campaign_locked"}
 	default:
@@ -34,13 +34,14 @@ func (a *Server) adminCampaigns(w http.ResponseWriter, r *http.Request) error {
 	}
 	// Reads derive elapsed states without requiring a background job or changing history.
 	return a.listPage(w, r, "campaigns", "registration-campaigns", `SELECT c.id::text,c.name,c.days,c.starts_at,c.ends_at,c.max_grants,c.state,
-		CASE WHEN c.state='ended' OR (c.state='enabled' AND c.ends_at<=statement_timestamp()) THEN 'ended'
+		CASE WHEN c.state='ended' OR (c.state='enabled' AND c.effective_ends_at<=statement_timestamp()) THEN 'ended'
 		 WHEN c.state='draft' THEN 'draft' WHEN c.starts_at>statement_timestamp() THEN 'scheduled' ELSE 'running' END AS status,
-		CASE WHEN c.state='enabled' AND c.ends_at<=statement_timestamp() THEN 'expired' ELSE c.end_reason END AS end_reason,
-		c.activated_at,CASE WHEN c.state='enabled' AND c.ends_at<=statement_timestamp() THEN c.ends_at ELSE c.ended_at END AS ended_at,
+		CASE WHEN c.state='enabled' AND c.effective_ends_at<=statement_timestamp() THEN c.scheduled_end_reason ELSE c.end_reason END AS end_reason,
+		c.activated_at,CASE WHEN c.state='enabled' AND c.effective_ends_at<=statement_timestamp() THEN c.effective_ends_at ELSE c.ended_at END AS ended_at,
+		c.effective_ends_at,c.scheduled_end_reason,
 		c.granted_count,c.granted_count::bigint*c.days AS granted_days,
 		CASE WHEN c.max_grants IS NULL THEN NULL ELSE c.max_grants-c.granted_count END AS remaining_grants,c.created_at,c.updated_at
-		FROM registration_campaigns c WHERE true`, "c.created_at", "c.id")
+		FROM registration_campaign_schedule c WHERE true`, "c.created_at", "c.id")
 }
 
 func (a *Server) adminCreateCampaign(w http.ResponseWriter, r *http.Request) error {
