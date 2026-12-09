@@ -88,6 +88,8 @@ Caddy 2.10.2 的 `validate` 通过标准双站点配置；Compose 2.39.2 合并�
 
 切换后运行容器健康检查通过，提取的二进制摘要与候选一致。经固定生产 IP `124.70.177.254` 的独立 TLS 验证，`/readyz` 返回 200；未认证目录返回 401；网页 HTML、JS、CSS 与候选逐字节相同。能力接口仍声明 `vnt-v1` 与 `bridge-notifications-v1`，图标和赞助资源摘要未变。此验收没有登录真实生产账号或执行设备删除，不代表真实账号操作已现场验收。交付清单、私有发布脚本、备份恢复摘要及公网回读证据保存在 `.tmp/offline-gateway-delete-20261209/`；服务器备份与候选记录位于受限部署目录。
 
+同日按手机截图将删除按钮移入完整宽度的电脑卡片，样式提交 `586d15c7874e8c1f7f1dc02b09510495ba2200e0`，镜像为 `bridge-server:web-gateway-card-actions-20261209-586d15c`，二进制 SHA-256 为 `d8a23fc48d9d3a72e20f5953eb37919236612caef88820edce1eefad86fa9ce2`。候选从前一镜像构建，嵌入源码相对已部署归档仅有 `internal/api/web/web_client.css` 差异，无数据库迁移。加密备份恢复演练后 27 张表与 1557 行保持一致；正式切换备份和完整结果在私有发布目录 `artifacts/web-gateway-card-actions-20261209-586d15c/`。仅重建 server，PostgreSQL、HTTPS、VNTS 和凭据未变。Chromium/WebKit 在 390px/1280px、明暗主题八组检查确认卡片边框横跨列表宽度、删除按钮完整位于卡片边框内且触控框不小于 44×44px，手机视口无水平溢出。生产固定 IP TLS 回读的 CSS SHA-256 为 `72a0fef1722291000dd4f2c16fdd5a2afbb409e6297303ef1f1e1a0f4fa5cc8d`，HTML、JS、图标、能力与赞助资源保持前一发布值，`/readyz` 返回 200、未认证设备目录返回 401。没有真实账号或手机现场验收。
+
 ## Consequences
 
 云服务处理 Web 明文，继续禁止记录正文与凭据。数据库新增用途列和最多 12 小时 Web 会话，原 native/admin 不能使用 Web 凭据。退出/撤销清理流但保留手机连接；资源缓存为 private，HTML no-store。单文件 20 MiB、每浏览器 8 流、每桌面 64 流；大传输每浏览器 1 个、每桌面 2 个。未来扩大文件上限、跨进程路由或新增 WebSocket 业务时应重审这些约束。
