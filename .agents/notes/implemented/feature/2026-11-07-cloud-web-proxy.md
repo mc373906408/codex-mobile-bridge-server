@@ -56,7 +56,7 @@ Hub 在与网关接入共用的互斥锁内核对连接占位，已保留但尚�
 
 离线删除新增真实 PostgreSQL/API 回归覆盖 Web 会话用途、Origin/CSRF、跨账号、非法路径、服务到期后的清理、幂等回执与单条审计、设备及绑定失效、其他设备保留、网页许可关闭但控制连接仍在线，以及审计写失败的事务回滚。Hub 回归核对握手占位与删除互斥、删除期间拒绝重连和重复删除、其他设备不被锁住，以及失败后释放占位。生产脚本回归覆盖确认取消、按钮显示条件、重复点击、最后一台电脑的空状态、上线冲突、未知回执只读核对和离开后的迟到回执。验证使用合成账号，不删除生产设备。
 
-本次隔离 PostgreSQL 上 `go test -race -count=1 -json ./...` 通过 201 项测试，无失败或跳过的测试；`internal/testutil` 为无测试文件的辅助包，不计入集成跳过。`go vet ./...` 无诊断，43 项 Node UI 回归通过。真实 Chromium/WebKit 在 390px/1280px、明/暗主题共八组回环模拟 API 页面验证确认取消、删除、计数、在线设备保留与无横向溢出，删除按钮至少 44×44px，无页面脚本错误；这是桌面浏览器运行时验证，不等于 iPhone 真机或生产账号验收。证据位于本工作树 `.tmp/offline-gateway-delete-20261209/`，本次未更换生产镜像。
+本次隔离 PostgreSQL 上 `go test -race -count=1 -json ./...` 通过 201 项测试，无失败或跳过的测试；`internal/testutil` 为无测试文件的辅助包，不计入集成跳过。`go vet ./...` 无诊断，43 项 Node UI 回归通过。真实 Chromium/WebKit 在 390px/1280px、明/暗主题共八组回环模拟 API 页面验证确认取消、删除、计数、在线设备保留与无横向溢出，删除按钮至少 44×44px，无页面脚本错误；这是桌面浏览器运行时验证，不等于 iPhone 真机或生产账号验收。开发与浏览器证据位于 `.tmp/offline-gateway-delete-20261209/`；2026-12-09 的生产发布结果见下文。
 
 `TestPeerSendRequestCancellationKeepsSharedSocket` 在真实 WebSocket 帧写入受阻时取消 HTTP 请求，验证在途帧完成、后续已取消请求的帧不再发送、另一请求仍可使用原 socket。旧代码在该夹具明确失败；修复后该回归连续 20 轮 race 通过，完整 HTTP 夹具连续 15 轮通过，继续覆盖 SSE 取消、到期、撤销与未知写入不重放。此次修改另通过完整 Go/PostgreSQL race、go vet 和笔记三项校验。
 
@@ -79,6 +79,14 @@ Caddy 2.10.2 的 `validate` 通过标准双站点配置；Compose 2.39.2 合并�
 2026-11-30 官方云入口运行 `bridge-server:cloud-web-icon-20261130-46239f88`。上线候选以[目录事件版本](../architecture/2026-11-29-event-driven-mobile-updates.md)的生产归档为基线，重建旧二进制摘要一致，候选源码仅替换 `web_client_icon.png`。隔离 PostgreSQL 上 171 项 Go race 测试、`go vet` 和独立图标接口测试通过。公网 HTTPS 从 124.70.177.254 回读的 PNG 与本地新图逐字节一致，登录页两处引用及 `/readyz` 均验证通过。赞助图片、Nginx、PostgreSQL、P2P、凭据和连接上限保持原样，无新迁移。回退镜像为 `bridge-server:unified-20261130-0d718a8`，原 Compose 保留；证据位于 `.tmp/cloud-web-icon-deploy-20261130/result.json`，不替代真实账号或手机端验收。
 
 2026-12-03 请求取消修复从已验证的生产 VNT 基线构建并部署为 `bridge-server:vnt-web-cancel-20261203`；候选相对该基线只有 Web socket 取消实现、对应测试和本篇记录，完整清单保存于私有 `server-source.json`。运行容器二进制 SHA-256 为 `74e024e2fb8344c44b4fa527f178c88f19f209eb52ce8bb2daf621efd8d79ee0`，源码归档为 `629eaa899da48dce3b1d42204f3f8c5260a83f4a5ea60cd6dce22c26b6b2ba80`。Compose 只改变 server 镜像，数据库、VNTS 及入口配置沿用现有值，无新增迁移；server/database 健康检查通过。公网继续声明 `vnt-v1`，已登录浏览器取消实际 SSE 后认证读取与安装清单仍返回 200，亮暗安装清单的实际浏览器读取无错误。该现场检查补充隔离阻塞写入回归，不替代它的竞态覆盖；真实历史恢复的桌面执行连接 409 另由桌面普通启动记录持有。
+
+## 线上部署
+
+2026-12-09 将离线电脑删除部署到官方云，镜像为 `bridge-server:offline-gateway-delete-20261209-336c4f5`，源码提交为 `336c4f5a4ff6d19bcfdce99a37bbdcff8b88d85b`，运行二进制 SHA-256 为 `bdaac249cbc96717e6247e6679c8fd1fb89b52656358c836e3cbfc0c35b81742`。基线 `bridge-server:campaign-schedule-20261206-b916346` 的生产二进制先用 Go 1.27.3、Linux amd64 参数重建并与运行摘要核对；候选源码从该已验证生产归档增量应用本次提交，逐文件与提交归档一致，仅含本次提交的 12 个路径。候选镜像从生产基线构建，只替换 `/bridge-server`；Compose 仅更换 server 镜像，数据库、HTTPS、VNTS、密钥引用和服务限额保持不变。
+
+此变更不增加数据库迁移。部署前的加密数据库备份恢复到隔离 PostgreSQL，27 张表、1543 行及迁移清单在候选和原镜像启动演练后均保持一致；正式停服备份 SHA-256 为 `d22083ff9ae07235d67ed9ae6e7b0f4868a524ea6e44f7ac3e811c928a82ba05`，密钥另存服务器受限目录。生产数据库 27 张表在切换迁移检查前后摘要一致，主迁移记录未变化，VNT 独立迁移标记仍为 1、3。旧镜像及切换前 Compose 保留，可回退服务进程；未执行回退。
+
+切换后运行容器健康检查通过，提取的二进制摘要与候选一致。经固定生产 IP `124.70.177.254` 的独立 TLS 验证，`/readyz` 返回 200；未认证目录返回 401；网页 HTML、JS、CSS 与候选逐字节相同。能力接口仍声明 `vnt-v1` 与 `bridge-notifications-v1`，图标和赞助资源摘要未变。此验收没有登录真实生产账号或执行设备删除，不代表真实账号操作已现场验收。交付清单、私有发布脚本、备份恢复摘要及公网回读证据保存在 `.tmp/offline-gateway-delete-20261209/`；服务器备份与候选记录位于受限部署目录。
 
 ## Consequences
 
