@@ -57,11 +57,11 @@ h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight:
 .count { color: var(--muted); font-size: 12px; font-weight: 400; }
 .refresh-button svg { width: 15px; height: 15px; }
 .gateway-list { display: grid; gap: 12px; list-style: none; padding: 0; margin: 0; }
-.gateway-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.gateway-card { display: flex; align-items: center; flex: 1; gap: 16px; padding: 21px 20px; border: 1px solid var(--line); border-radius: 14px; min-width: 0; transition: background .15s, border-color .15s; }
+.gateway-list li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 11px 12px 11px 20px; border: 1px solid var(--line); border-radius: 14px; transition: background .15s, border-color .15s; }
+.gateway-card { display: flex; align-items: center; flex: 1; gap: 16px; padding: 10px 8px 10px 0; border: 0; min-width: 0; }
 .gateway-delete { min-width: 44px; min-height: 44px; color: var(--error); }
 .gateway-delete:hover { color: var(--error); }
-.gateway-card[href]:hover { border-color: var(--accent); background: var(--soft); }
+.gateway-list li:has(> .gateway-card[href]:hover) { border-color: var(--accent); background: var(--soft); }
 .computer-icon { display: grid; place-items: center; width: 48px; height: 48px; flex: none; border-radius: 12px; background: var(--surface); color: var(--text); }
 .computer-icon svg { width: 25px; height: 25px; }
 .gateway-details { display: grid; gap: 9px; min-width: 0; flex: 1; }
@@ -93,7 +93,8 @@ h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight:
   h1 { font-size: 28px; }
   .muted { font-size: 13px; }
   input { font-size: 16px; }
-  .gateway-card { padding: 17px 15px; gap: 12px; }
+  .gateway-list li { gap: 4px; padding: 10px 8px 10px 14px; }
+  .gateway-card { padding: 7px 4px 7px 0; gap: 12px; }
   .computer-icon { width: 42px; height: 42px; border-radius: 10px; }
   .gateway-action { gap: 4px; font-size: 12px; }
   .page-footer { font-size: 11px; }
