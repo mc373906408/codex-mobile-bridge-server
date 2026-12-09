@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mc373906408/codex-mobile-bridge-server/internal/relay"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/security"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/store"
 	"github.com/mc373906408/codex-mobile-bridge-server/internal/webproxy"
@@ -160,6 +161,41 @@ func (a *Server) serveWebClient(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		writeJSON(w, 200, map[string]any{"gateways": items, "entitlement": e})
+		return nil
+	}
+	if strings.HasPrefix(path, "/_bridge/gateways/") && r.Method == http.MethodDelete {
+		id := strings.TrimPrefix(path, "/_bridge/gateways/")
+		if r.URL.EscapedPath() != path || validID(id) != nil {
+			return bad("invalid_path")
+		}
+		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			return bad("body_not_allowed")
+		}
+		var own bool
+		if err = a.Store.Pool.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM gateways WHERE id=$1 AND account_id=$2)", id, p.ID).Scan(&own); err != nil {
+			return err
+		}
+		if !own {
+			return failure{404, "not_found"}
+		}
+		err = a.Hub.RevokeOfflineGateway(id, func() error {
+			if err := a.Store.RevokeResource(r.Context(), p, p.ID, "gateway", id); err != nil {
+				return err
+			}
+			a.Hub.CloseDevice(id)
+			a.Hub.DirectoryChanged(p.ID)
+			return nil
+		})
+		if errors.Is(err, relay.ErrGatewayOnline) {
+			return failure{409, "gateway_online"}
+		}
+		if errors.Is(err, relay.ErrGatewayRemovalPending) {
+			return failure{409, "gateway_delete_pending"}
+		}
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, map[string]string{"deleted_gateway_id": id})
 		return nil
 	}
 	if !strings.HasPrefix(path, "/d/") {

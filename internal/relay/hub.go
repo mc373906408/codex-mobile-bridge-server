@@ -34,22 +34,23 @@ type peer struct {
 }
 
 type Hub struct {
-	Web           *webproxy.Hub
-	mu            sync.Mutex
-	gateways      map[string]*peer
-	mobiles       map[string]*peer
-	directories   map[*directoryPeer]struct{}
-	store         *store.Store
-	config        config.Config
-	transports    map[*transportPeer]struct{}
-	notices       map[string]*noticeRequest
-	noticeWatches map[*NoticeWatch]struct{}
+	Web             *webproxy.Hub
+	mu              sync.Mutex
+	gateways        map[string]*peer
+	gatewayRemovals map[string]struct{}
+	mobiles         map[string]*peer
+	directories     map[*directoryPeer]struct{}
+	store           *store.Store
+	config          config.Config
+	transports      map[*transportPeer]struct{}
+	notices         map[string]*noticeRequest
+	noticeWatches   map[*NoticeWatch]struct{}
 }
 
 const ControlProtocol = "bridge-control-v1"
 
 func New(s *store.Store, c config.Config) *Hub {
-	return &Hub{Web: webproxy.New(s, c), gateways: make(map[string]*peer), mobiles: make(map[string]*peer), directories: make(map[*directoryPeer]struct{}), transports: make(map[*transportPeer]struct{}), notices: make(map[string]*noticeRequest), noticeWatches: make(map[*NoticeWatch]struct{}), store: s, config: c}
+	return &Hub{Web: webproxy.New(s, c), gateways: make(map[string]*peer), gatewayRemovals: make(map[string]struct{}), mobiles: make(map[string]*peer), directories: make(map[*directoryPeer]struct{}), transports: make(map[*transportPeer]struct{}), notices: make(map[string]*noticeRequest), noticeWatches: make(map[*NoticeWatch]struct{}), store: s, config: c}
 }
 
 func (h *Hub) CloseAccount(id string) {
@@ -268,6 +269,11 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, d store.Device, b st
 		return
 	}
 	if d.Role == "gateway" {
+		if _, removing := h.gatewayRemovals[d.ID]; removing {
+			h.mu.Unlock()
+			http.Error(w, "gateway_delete_pending", http.StatusConflict)
+			return
+		}
 		if h.gateways[d.ID] != nil {
 			h.mu.Unlock()
 			http.Error(w, "already_connected", 409)

@@ -57,8 +57,10 @@ h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight:
 .count { color: var(--muted); font-size: 12px; font-weight: 400; }
 .refresh-button svg { width: 15px; height: 15px; }
 .gateway-list { display: grid; gap: 12px; list-style: none; padding: 0; margin: 0; }
-.gateway-list li { min-width: 0; }
-.gateway-card { display: flex; align-items: center; gap: 16px; padding: 21px 20px; border: 1px solid var(--line); border-radius: 14px; min-width: 0; transition: background .15s, border-color .15s; }
+.gateway-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gateway-card { display: flex; align-items: center; flex: 1; gap: 16px; padding: 21px 20px; border: 1px solid var(--line); border-radius: 14px; min-width: 0; transition: background .15s, border-color .15s; }
+.gateway-delete { min-width: 44px; min-height: 44px; color: var(--error); }
+.gateway-delete:hover { color: var(--error); }
 .gateway-card[href]:hover { border-color: var(--accent); background: var(--soft); }
 .computer-icon { display: grid; place-items: center; width: 48px; height: 48px; flex: none; border-radius: 12px; background: var(--surface); color: var(--text); }
 .computer-icon svg { width: 25px; height: 25px; }
