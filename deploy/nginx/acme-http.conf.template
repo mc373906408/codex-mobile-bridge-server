@@ -1,13 +1,14 @@
 server {
     listen 80 default_server;
     server_name _;
+    access_log /dev/stdout bridge_json;
     return 404;
 }
 
 server {
     listen 80;
     server_name ${BRIDGE_DOMAIN} ${BRIDGE_WEB_DOMAIN} ${BRIDGE_ADMIN_DOMAIN};
-    access_log off;
+    access_log /dev/stdout bridge_json;
 
     location ~ ^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$ {
         root /srv/acme;

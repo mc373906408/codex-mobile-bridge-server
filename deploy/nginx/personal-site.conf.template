@@ -11,7 +11,7 @@ server {
     listen 443 ssl;
     server_name ${PERSONAL_SITE_DOMAIN};
     root /srv/personal-log;
-    access_log off;
+    access_log /dev/stdout bridge_json;
 
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy no-referrer always;
@@ -35,6 +35,6 @@ server {
 server {
     listen 443 ssl;
     server_name ${PERSONAL_SITE_APEX};
-    access_log off;
+    access_log /dev/stdout bridge_json;
     return 301 https://${PERSONAL_SITE_DOMAIN}$request_uri;
 }

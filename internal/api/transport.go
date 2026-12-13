@@ -90,6 +90,8 @@ func (a *Server) transportProbe(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error {
+	trace := a.newTransportLog(r)
+	trace.stage("received", nil)
 	if r.Header.Get("Origin") != "" || r.URL.RawQuery != "" {
 		return store.ErrDenied
 	}
@@ -125,6 +127,7 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 		return store.ErrDenied
 	}
 	if err != nil {
+		trace.stage("authority_rejected", err)
 		return err
 	}
 	if scope.ID != id {
@@ -138,14 +141,18 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 	defer cancel()
 	release, ok := a.Hub.ReserveTransport(scope, d, cancel)
 	if !ok {
+		trace.stage("capacity_rejected", nil)
 		return failure{429, "capacity"}
 	}
 	defer release()
 	if err = a.reviewTransport(ctx, scope, token); err != nil {
+		trace.stage("review_rejected", err)
 		return err
 	}
+	trace.stage("authorized", nil, "generation", generation)
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
+		trace.stage("upgrade_failed", err)
 		return nil
 	}
 	defer ws.CloseNow()
@@ -154,12 +161,15 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 	kind, first, err := ws.Read(firstCtx)
 	done()
 	if err != nil || kind != websocket.MessageBinary || transport.ValidateRegistration(first, scope.Group, scope.Node) != nil {
+		trace.stage("registration_rejected", err, "frame_bytes", len(first))
 		return nil
 	}
+	trace.stage("registered", nil)
 	dial, stopDial := context.WithTimeout(ctx, 5*time.Second)
 	upstream, _, err := websocket.Dial(dial, a.Config.VNTTarget, &websocket.DialOptions{HTTPClient: a.vntClient, CompressionMode: websocket.CompressionDisabled})
 	stopDial()
 	if err != nil {
+		trace.stage("upstream_connect_failed", err)
 		return nil
 	}
 	defer upstream.CloseNow()
@@ -168,8 +178,10 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 	err = upstream.Write(write, websocket.MessageBinary, first)
 	stopWrite()
 	if err != nil {
+		trace.stage("upstream_register_failed", err)
 		return nil
 	}
+	trace.stage("forwarding", nil)
 	finished := make(chan struct{}, 3)
 	go func() {
 		defer func() { finished <- struct{}{} }()
@@ -188,11 +200,14 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 			}
 			stop()
 			if e != nil {
+				trace.stage("authority_or_ping_failed", e)
 				return
 			}
 		}
 	}()
-	copyFrames := func(dst, src *websocket.Conn, validate bool) {
+	copyFrames := func(dst, src *websocket.Conn, validate bool, direction string) {
+		var frames, bytes int64
+		defer func() { trace.stage("stream_end", nil, "direction", direction, "frames", frames, "bytes", bytes) }()
 		defer func() { finished <- struct{}{} }()
 		next := time.Now()
 		var probeCheck time.Time
@@ -201,10 +216,12 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 			kind, data, e := src.Read(read)
 			stop()
 			if e != nil || kind != websocket.MessageBinary {
+				trace.stage("read_end", e, "direction", direction)
 				return
 			}
 			if validate {
 				if transport.ValidatePacket(data, scope.Node, scope.Peer) != nil {
+					trace.stage("packet_rejected", nil, "direction", direction, "frame_bytes", len(data))
 					return
 				}
 				if reply, probe := transport.ProbeHandshake(data); probe {
@@ -239,18 +256,22 @@ func (a *Server) transportConnect(w http.ResponseWriter, r *http.Request) error 
 			e = dst.Write(write, kind, data)
 			stop()
 			if e != nil {
+				trace.stage("write_end", e, "direction", direction)
 				return
 			}
+			frames++
+			bytes += int64(len(data))
 		}
 	}
-	go copyFrames(upstream, ws, true)
-	go copyFrames(ws, upstream, false)
+	go copyFrames(upstream, ws, true, "client_to_vnts")
+	go copyFrames(ws, upstream, false, "vnts_to_client")
 	<-finished
 	cancel()
 	ws.CloseNow()
 	upstream.CloseNow()
 	<-finished
 	<-finished
+	trace.stage("closed", nil)
 	return nil
 }
 

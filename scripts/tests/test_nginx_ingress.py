@@ -153,11 +153,13 @@ class NginxIngressTests(unittest.TestCase):
         snippets.mkdir(exist_ok=True)
         for item in nginx.joinpath("snippets").glob("*.conf"):
             content = item.read_text().replace("/etc/nginx/tls", str(self.tls))
+            content = content.replace('/dev/stdout', str(self.root / 'access.jsonl'))
             content = content.replace("listen 443", f"listen 127.0.0.1:{self.https_port}")
             content = content.replace("    resolver 127.0.0.11 valid=5s ipv6=off;\n", "")
             content = content.replace("server server:8080 resolve;", f"server 127.0.0.1:{self.backend.server_port};")
             snippets.joinpath(item.name).write_text(content)
         config = f"pid {self.root}/nginx.pid;\nerror_log {self.log};\nevents {{}}\nhttp {{\naccess_log off;\n"
+        config += f'include {snippets}/access-log.conf;\n'
         for directive in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"):
             config += f"{directive}_temp_path {self.root}/{directive}_temp;\n"
         for template in templates:
@@ -166,6 +168,7 @@ class NginxIngressTests(unittest.TestCase):
                 rendered = rendered.replace("${" + key + "}", value)
             rendered = rendered.replace("/etc/nginx/bridge", str(snippets)).replace("/srv/personal-log", str(self.site))
             rendered = rendered.replace("/srv/acme", str(self.root / "challenge"))
+            rendered = rendered.replace('/dev/stdout', str(self.root / 'access.jsonl'))
             rendered = rendered.replace("listen 80", f"listen 127.0.0.1:{self.http_port}")
             rendered = rendered.replace("listen 443", f"listen 127.0.0.1:{self.https_port}")
             config += rendered
@@ -269,7 +272,9 @@ class NginxIngressTests(unittest.TestCase):
                 "Host": name, "Origin": f"https://{name}", "X-Forwarded-For": "192.0.2.19",
                 "X-Forwarded-Host": "other.example.test", "X-Forwarded-Proto": "http", "Forwarded": "for=192.0.2.19",
             })
-            self.assertEqual(json.loads(response.read()), {
+            echoed = json.loads(response.read())
+            self.assertRegex(echoed.pop('X-Request-ID'), r'^[a-f0-9]{32}$')
+            self.assertEqual(echoed, {
                 "Host": name, "Origin": f"https://{name}", "X-Forwarded-For": "127.0.0.1",
                 "X-Forwarded-Proto": "https", "X-Real-IP": "127.0.0.1", "Accept-Encoding": "identity",
             })
@@ -293,6 +298,34 @@ class NginxIngressTests(unittest.TestCase):
             self.backend.continue_stream.set()
             self.assertEqual(stream.read(7), b"\x81\x05after")
             self.assertEqual(sse.read(), b"\ndata: after!\n\n")
+
+    def test_access_logs_cover_requests_without_query_or_auth_secrets(self):
+        names = [value for key, value in DOMAINS.items() if key != 'BRIDGE_WEB_DOMAIN']
+        self.issue_fixture(names)
+        acme_nginx.deploy(self.deployment(names, exact_sans=True))
+        self.render('personal-site')
+        self.start()
+        response = self.https(names[0], '/headers?token=query-secret', {
+            'Host': names[0], 'Authorization': 'Bearer header-secret', 'Cookie': 'session=cookie-secret',
+            'X-Request-ID': 'forged', 'X-Bridge-Role': 'mobile',
+            'X-Bridge-Scope': '11111111-1111-4111-8111-111111111111', 'Connection': 'close',
+        })
+        echoed = json.loads(response.read())
+        self.https(names[2], '/absent', {'Host': names[2], 'Connection': 'close'}).read()
+        log = self.root / 'access.jsonl'
+        for _ in range(100):
+            if log.exists() and len(log.read_text().splitlines()) >= 2:
+                break
+            threading.Event().wait(0.02)
+        raw = log.read_text()
+        for secret in ('query-secret', 'header-secret', 'cookie-secret', 'forged'):
+            self.assertNotIn(secret, raw)
+        rows = [json.loads(line) for line in raw.splitlines()]
+        request = next(row for row in rows if row['path'] == '/headers')
+        self.assertEqual(request['request_id'], echoed['X-Request-ID'])
+        self.assertEqual(request['role'], 'mobile')
+        self.assertEqual(request['status'], 200)
+        self.assertEqual(next(row for row in rows if row['path'] == '/absent')['status'], 404)
 
     def test_failure_preserves_live_cert_and_retry_does_not_issue(self):
         relay, web = DOMAINS["BRIDGE_DOMAIN"], DOMAINS["BRIDGE_WEB_DOMAIN"]

@@ -106,6 +106,7 @@ services:
       - '${BRIDGE_HTTPS_PORT:-443}:443'
     volumes:
       - ./deploy/nginx/cloud.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./deploy/nginx/snippets/access-log.conf:/etc/nginx/conf.d/00-bridge-access-log.conf:ro
       - ./deploy/nginx/snippets:/etc/nginx/bridge:ro
       - ${BRIDGE_TLS_ROOT:-./.local/nginx/tls}:/etc/nginx/tls:ro
     depends_on:

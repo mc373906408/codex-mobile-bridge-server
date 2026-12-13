@@ -429,6 +429,66 @@ active hostnames' certificates before replacing the ingress. Use the new Compose
 files without old proxy mounts or renewal jobs; do not rerun the initializer.
 Verify the same HTTPS URLs and an existing pairing before ending maintenance.
 
+## Always-on service logs
+
+All Nginx virtual hosts emit JSON access records to stdout, including rejected
+requests, administrative routes and static pages. Records include request ID,
+client IP, path without query parameters, status, byte counts, TLS/HTTP details,
+upstream timings and validated transport role/scope. Authorization headers,
+cookies and request/response bodies are not part of this format. Nginx overwrites
+`X-Request-ID`; the Go transport handler accepts it only from a configured trusted
+proxy and emits matching admission, registration, forwarding and close stages.
+WebSocket access records appear when the connection closes; stage logs appear
+as the handshake progresses. TLS failures before an HTTP request use error logs.
+
+Install the collector on the Linux Docker host, using the existing Compose
+project name (shown by `docker compose ls`). It requires Python 3 and Docker CLI
+access. This installation does not recreate application containers:
+
+```sh
+sudo install -d -m 0755 /usr/local/lib/codex-mobile-bridge
+sudo install -m 0755 scripts/collect_service_logs.py /usr/local/lib/codex-mobile-bridge/collect_service_logs.py
+sudo install -m 0644 deploy/systemd/bridge-service-logs@.service /etc/systemd/system/
+sudo install -d -m 0700 /var/log/codex-mobile-bridge
+sudo systemctl daemon-reload
+project=bridge # Replace with this installation's existing Compose project name.
+sudo systemctl enable --now "bridge-service-logs@$project.service"
+sudo systemctl status "bridge-service-logs@$project.service"
+```
+
+The collector follows `https`, `server`, `vnts` and `database`, reconnecting by
+Compose container name after replacement. JSONL files under
+`/var/log/codex-mobile-bridge/<project>/` contain source time, service, abbreviated
+container ID and the log record. The directory is mode 0700 and files are 0600.
+Records older than seven days are discarded; segments rotate hourly or at 16 MB,
+and idle pruning runs every ten seconds. Age and size limits apply together:
+oldest segments are removed as soon as either limit requires it. Segment deletion
+can remove newer records in the same segment slightly early.
+
+The shared budget is **5,000,000,000 bytes (decimal 5 GB)**, reserving 128 MB for
+the four existing Docker `json-file` buffers (each `max-size: 10m`, `max-file: 3`)
+and 64 KiB for cursor metadata. The archive uses the remaining space. Retain these
+Docker limits; if changing them or adding services, update the reservation too.
+The seven-day limit applies to the archive. Docker's short source buffers rotate
+by size and can contain older records during quiet periods; those records are
+not reimported into the archive. Other host services and backups are outside
+this project's log budget.
+
+Persisted cursors resume buffered records without normal-restart duplicates.
+Recovery is limited by Docker's remaining buffer: extended collector downtime or
+deleting a source container can lose unread records. Power loss between append
+and checkpoint can replay a record. Source lines over 128 KiB are omitted with
+a collector diagnostic. Monitor service failures with
+`journalctl -u "bridge-service-logs@$project.service"`; automatic restart alone is
+not an external alert. Query credentials and common credential fields in existing
+error messages are redacted during archival.
+
+For connection investigations, search the exact binding UUID in server archives
+and correlate its `request_id` with HTTPS archives. A website and a native phone
+use separate transport scopes; another binding's HTTP 403 is not evidence about
+the target phone. The collector and transport tests, deployment evidence and
+remaining device limits are in the [logging note](../.agents/notes/implemented/bug-fix/2026-12-12-cloud-access-logs-and-mobile-connection-diagnostics.md).
+
 ## 4. Backup
 
 A PostgreSQL dump is sensitive: it includes account/password hashes, entitlement,
