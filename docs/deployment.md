@@ -489,6 +489,48 @@ use separate transport scopes; another binding's HTTP 403 is not evidence about
 the target phone. The collector and transport tests, deployment evidence and
 remaining device limits are in the [logging note](../.agents/notes/implemented/bug-fix/2026-12-12-cloud-access-logs-and-mobile-connection-diagnostics.md).
 
+### User-submitted iOS connection diagnostics
+
+An authenticated phone may submit a report to `POST /v1/mobile/diagnostics` after
+the user confirms the destination. This HTTPS request works independently of
+the desktop transport. The endpoint accepts 1–768 events, at most 128 KiB of JSON,
+and permits six attempts per mobile device and 24 per client IP in ten minutes.
+The server logs only typed version, timing and milestone fields from the report.
+They share the existing archive budget and expiry. A receipt acknowledges
+acceptance into the log stream. The collector can still miss a record during
+an outage. There is no public download endpoint.
+
+Given a 16-character hexadecimal receipt from the user, read only its matching
+records on the server. Run this as the archive owner with `project` set as above.
+
+```sh
+python3 - "$project" "$receipt" <<'PY'
+import json, pathlib, re, sys
+project, receipt = sys.argv[1:]
+if not re.fullmatch('[0-9a-f]{16}', receipt):
+    raise SystemExit('Invalid receipt')
+root = pathlib.Path('/var/log/codex-mobile-bridge') / project
+parts = {}
+total = None
+for file in root.glob('server-*.jsonl'):
+    with file.open() as stream:
+        for line in stream:
+            if 'mobile_diagnostics receipt=' + receipt + ' ' not in line:
+                continue
+            record = json.loads(line)['record']
+            prefix, body = record.split(' report=', 1)
+            number, count = map(int, prefix.split(' part=')[1].split('/'))
+            if total not in (None, count) or parts.get(number, body) != body:
+                raise SystemExit('Inconsistent report')
+            total, parts[number] = count, body
+if not total or sorted(parts) != list(range(1, total + 1)):
+    raise SystemExit('Missing report or incomplete archive')
+report = json.loads(parts[1])
+report['events'] = [e for n in sorted(parts) for e in json.loads(parts[n])['events']]
+print(json.dumps(report))
+PY
+```
+
 ## 4. Backup
 
 A PostgreSQL dump is sensitive: it includes account/password hashes, entitlement,

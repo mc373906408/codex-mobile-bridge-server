@@ -21,6 +21,7 @@ func (a *Server) deviceRoutes() {
 	a.handle("GET /v1/bindings", a.bindings)
 	a.handle("GET /v1/gateway/bindings", a.gatewayBindings)
 	a.handle("GET /v1/mobile/bindings", a.mobileBindings)
+	a.handle("POST /v1/mobile/diagnostics", a.mobileDiagnostics)
 	a.handle("POST /v1/mobile/pair", a.startPairing)
 	a.handle("GET /v1/gateway/bindings/{id}", a.gatewayBinding)
 	a.handle("POST /v1/gateway/bindings/{id}/access", a.bindingAccess)
