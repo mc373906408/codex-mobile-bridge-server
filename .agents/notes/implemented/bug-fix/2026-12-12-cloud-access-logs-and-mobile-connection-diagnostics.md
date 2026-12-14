@@ -44,6 +44,7 @@ build 147 增加固定的 `vnt.candidate` 阶段，以区分 IPv4／IPv6 候选�
 - Go 定向十三项及 `go vet ./internal/api ./internal/transport ./internal/relay` 通过；独立 PostgreSQL 18.1 容器中的七项传输回归通过，覆盖绑定隔离、权限撤销、旧帧拒绝、探测退避和日志边界。没有使用生产数据库执行测试。
 - 2026-12-13 08:03（UTC+8）正式部署 `bridge-server:access-logs-20261213`，二进制 SHA-256 为 `493056cd14e33a66101daa8a1ba86a433d977f8e372602e01d550ef798ba43a3`。保留原 Compose 项目、数据库和 VNTS 容器，仅替换 server／https；公网健康、管理入口与静态站点通过。采集服务已启用开机启动并处于 active，实际采集到新容器 ID。
 - 2026-12-13 23:37（UTC+8）部署诊断接口提交 `5dad2df2ecc921a28aad60fe888d0fd86676e77a`。运行镜像 `bridge-server:mobile-diagnostics-146-5dad2df` 内二进制摘要与本机构建完全一致，启动后健康检查通过；数据库、HTTPS 入口和 VNTS 容器 ID 未变。公网 `/readyz` 返回 200、未认证诊断 POST 返回预期 401，常开采集器仍为 active。该只写接口以外部手机正式授权请求为准，尚未收到真机报告。
+- 2026-12-14 21:07（UTC+8）部署阶段白名单提交 `73910be9baf1364ee7785aa923717a60eed784b8`。新镜像 `bridge-server:mobile-diagnostics-147-73910be` 的 `/bridge-server` SHA-256 为 `b9854ab0aa7eb30c84fc3262020c87517eb48d79b8b274ac145fd5ad208063a3`，镜像内摘要与上传二进制一致。仅重建 server；PostgreSQL、Nginx HTTPS、VNTS 的容器 ID 未变。公网 `/readyz` 返回 200，未认证诊断 POST 返回 401，采集服务保持 enabled/active。部署后 404 探针在 12 秒内写入一份 access JSONL 归档，确认采集器跟上新 server。镜像和源代码归档位于服务器 `artifacts/mobile-diagnostics-147-73910be/`。
 - 生产重启采集器前后各发送一个无业务副作用的 404 探针，两个请求各归档一次、请求编号不同，查询凭据均未落入归档。新日志确认目标绑定的 gateway 完成鉴权、注册和转发；截至本轮核验尚未观察到该绑定的新 mobile 连接，不据其他作用域的 403 推断手机根因。
 
 ## Consequences
