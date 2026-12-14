@@ -37,7 +37,7 @@ var diagnosticStages = map[string][]string{
 	"web": {"web.auth"},
 	"rust": strings.Fields(`network.reset api.transport api.bindings api.other business.connect business.authorize business.session
 		notice.read notice.snapshot notice.subscribe workbench.auth vnt.settings vnt.local vnt.stream vnt.dns vnt.tcp vnt.tls vnt.wss
-		vnt.registration vnt.server vnt.quic vnt.service`),
+		vnt.registration vnt.server vnt.quic vnt.service vnt.candidate`),
 }
 var diagnosticStates = strings.Fields(`start end success failed timeout cancelled offline rejected retry preview invalid identity_changed
 	http_2xx http_401 http_402 http_403 http_429 http_503 http_5xx http_other network relay tls view_denied forward backoff

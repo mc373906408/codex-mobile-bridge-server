@@ -21,7 +21,7 @@ func validMobileReport() mobileReport {
 		Generated: time.Now().UnixMilli(),
 		Events: []diagnosticEvent{
 			{Time: time.Now().UnixMilli(), Stage: "native.open", State: "success", Layer: "ios"},
-			{Time: time.Now().UnixMilli(), Stage: "vnt.tcp", State: "ipv6", Layer: "rust"},
+			{Time: time.Now().UnixMilli(), Stage: "vnt.candidate", State: "ipv4", Layer: "rust"},
 			{Time: time.Now().UnixMilli(), Stage: "web.auth", State: "timeout", Layer: "web"},
 		},
 	}
