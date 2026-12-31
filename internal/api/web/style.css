@@ -2,6 +2,29 @@
 :root{color-scheme:light;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;--page:#fff;--surface:#f6f7f9;--ink:#24262b;--muted:#777d88;--line:#e9ebef;--accent:#4664ed;--accent-text:#4664ed;--accent-hover:#405bdc;--soft:#4664ed12;--good:#348563;--good-bg:#eaf5ef;--error:#b84343;--error-bg:#fdf0ef;--mono:"Cascadia Code",Consolas,monospace;color:var(--ink);background:var(--page)}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#17181c;--surface:#202228;--ink:#e4e6ed;--muted:#a0a5b1;--line:#30333c;--accent-text:#91a2ff;--soft:#4664ed20;--good:#7acda5;--good-bg:#21352d;--error:#f19c9c;--error-bg:#382326}}
 *{box-sizing:border-box}[hidden]{display:none!important}
+.table-tools.user-tools {flex-wrap:wrap;justify-content:flex-start;gap:12px 18px}
+.user-tools .fine {padding-bottom:10px}
+.topup-tools {display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin-inline-start:auto;font-size:13px}
+.topup-tools button:disabled {cursor:default}
+.topup-choice {display:flex;align-items:center;min-height:36px;gap:9px;cursor:pointer}
+.topup-choice input[type=checkbox] {flex:none;width:17px;height:17px;min-height:0;padding:0;margin:0;accent-color:var(--accent);cursor:pointer}
+.topup-choice .record-identity {min-width:0}
+.topup-choice:has(:disabled),.topup-choice input:disabled {cursor:default}
+#topup-selection-result:not(:empty) {margin:0 0 14px}
+#topup-accounts {max-height: min(24vh, 180px);overflow:auto;margin:8px 0;padding:0 12px;list-style:none;background:var(--surface);border-radius:9px}
+#topup-accounts li {display:flex;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;overflow-wrap:anywhere;padding:9px 0;font-size:13px}
+#topup-accounts li+li {border-top:1px solid var(--line)}
+#topup-summary {font-size:14px;font-weight:550}
+.topup-modes {display:flex;gap:4px;padding:4px;background:var(--surface);border-radius:10px}
+.topup-modes label {position:relative;flex:1;display:flex;align-items:center;justify-content:center;text-align:center;padding:7px;cursor:pointer;border:1px solid transparent;border-radius:7px}
+.topup-modes label:has(:checked) {color:var(--accent-text);background:var(--page);border-color:var(--line);font-weight:550}
+.topup-modes label:has(:focus-visible) {outline:2px solid var(--accent-text)}
+.topup-modes input {position:absolute;inset:0;opacity:0;cursor:pointer;margin:0;min-height:0}
+#topup-form #topup-help {margin:0}
+#topup-form {margin-top:16px;gap:14px}
+#topup-form .form-result:empty {display:none}
+#topup-form input[type=date] {max-width:100%;box-sizing:border-box}
+@media(max-width:600px){.topup-tools {margin-top:12px}.topup-tools button {flex:auto}.topup-tools .topup-choice {min-height:44px}}
 body{margin:0;min-height:100vh;min-height:100dvh;background:var(--page);color:var(--ink)}
 button,input,select,textarea{font:inherit}a{color:inherit;text-decoration:none}button,a,input,textarea{-webkit-tap-highlight-color:transparent}
 button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}

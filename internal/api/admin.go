@@ -24,6 +24,7 @@ func (a *Server) adminRoutes() {
 	a.handleAdmin("POST /v1/admin/users/{id}/reset", a.adminReset)
 	a.handleAdmin("POST /v1/admin/users/{id}/revoke-entitlement", a.adminRevokeEntitlement)
 	a.handleAdmin("POST /v1/admin/users/{id}/topups", a.adminTopup)
+	a.handleAdmin("POST /v1/admin/users/topups", a.adminTopup)
 	a.handleAdmin("GET /v1/admin/users/{account}/devices", a.adminDevices)
 	a.handleAdmin("GET /v1/admin/users/{account}/bindings", a.adminBindings)
 	a.handleAdmin("GET /v1/admin/users/{account}/sessions", a.adminSessions)

@@ -8,11 +8,16 @@ Deploy this endpoint before distributing desktops that fetch purchase images. Su
 
 The official service was upgraded on 2026-11-11 to `cloud-console-20261111-597c8b8`, including migration 006, the refreshed console and this public image endpoint. Encrypted backup restoration and candidate/rollback migration rehearsals passed; existing account, entitlement and device data were preserved. The old binary rejects the new migration name, so rollback uses the prepared migration-compatible image rather than deleting migration history or restoring over newer writes. Deployment evidence and the corrected web-origin 401 probe are recorded in the [deployment note](../.agents/notes/implemented/process/2026-11-11-cloud-console-deployment.md).
 
-## Administrator service-day top-ups
+## Administrator top-ups
 
-Migration `006_admin_topups.sql` adds administrator top-up receipts without changing existing accounts or expiries. Back up the database before upgrading as described below. The hosted user list offers **Add service days** for verified, enabled non-administrator accounts; the server rejects this operation in self-host mode.
+Back up the database before upgrading as described below. Migration `006_admin_topups.sql` adds receipts. Migration `010_admin_topup_dates.sql` keeps existing receipts and requires exactly one of `days` and `target_date`. A rollback binary must also recognize migration 010. Only hosted administrators can top up verified, enabled, non-administrator accounts.
 
-`POST /v1/admin/users/{id}/topups` requires the existing administrator authentication and browser Origin/CSRF checks. Its JSON body contains `days` (integer 1–3650), `note` (optional, at most 1000 UTF-8 bytes), and a UUID `request_id`. The response includes `account_id`, `request_id`, `days`, `note`, `previous_expires_at`, `expires_at`, and `created_at`. The server adds days to the later of the locked current expiry or its UTC clock, and records `entitlement.topup` with the actor, session, target, and before/after expiry in the same transaction.
+`POST /v1/admin/users/{id}/topups` takes a UUID `request_id`. `POST /v1/admin/users/topups` takes an ordered `targets` array of 1–500 unique accounts, each with a UUID `account_id` and a distinct UUID `request_id`. Both require the existing administrator and browser Origin/CSRF checks, accept an optional shared `note` (up to 1000 UTF-8 bytes) and require one of the following fields.
+
+- `days` (integer 1–3650) extends each expiry from the later of its current value or the database clock.
+- `target_date` (YYYY-MM-DD) extends earlier or missing expiries through 23:59:59 UTC+08:00 on that date. The cutoff must be in the future. Equal or later expiries produce a receipt with `skipped: true`.
+
+The single response contains `account_id`, `request_id`, the selected field, `note`, `previous_expires_at`, `expires_at` and `created_at`. The batch response wraps receipts in `topups` in input order. The server locks accounts and checks eligibility before committing all receipts, changes and one `entitlement.topup` audit entry per changed account together. A failed batch rolls back in full.
 
 Retries with the same administrator/request ID and payload return the original receipt without granting days again. Reusing that ID with different input returns a conflict. The browser keeps an unconfirmed operation in account-scoped session storage, offers an explicit check with the same request, and never automatically repeats a write. This is a manual service credit, not a payment or code-issuance endpoint.
 

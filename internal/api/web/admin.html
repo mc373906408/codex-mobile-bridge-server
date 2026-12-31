@@ -56,7 +56,16 @@
           <button>{{.Text.create_user_action}}</button>
         </form>
       </details>{{end}}
-      <div class="table-tools"><label for="user-filter" class="search-label">{{.Text.search_users}}<input id="user-filter" type="search" maxlength="254" placeholder="{{.Text.search_users_placeholder}}"></label><span id="user-count" class="fine">{{.Text.latest_users_help}}</span></div>
+      <div class="table-tools user-tools">
+        <label for="user-filter" class="search-label">{{.Text.search_users}}<input id="user-filter" type="search" maxlength="254" placeholder="{{.Text.search_users_placeholder}}"></label>
+        <span id="user-count" class="fine">{{.Text.latest_users_help}}</span>
+        {{if .Hosted}}<div class="topup-tools">
+          <label class="topup-choice"><input type="checkbox" id="topup-all" disabled>{{.Text.topup_select_all}}</label>
+          <span id="topup-count" role="status"></span>
+          <button id="topup-batch" type="button" aria-haspopup="dialog" aria-controls="topup-dialog" disabled>{{.Text.topup_batch}}</button>
+        </div>{{end}}
+      </div>
+      {{if .Hosted}}<p id="topup-selection-result" class="form-result" role="status"></p>{{end}}
       <div class="table-wrap"><table class="admin-table"><caption class="visually-hidden">{{.Text.users_heading}}</caption>
         <thead><tr><th scope="col">{{.Text.account_column}}</th><th scope="col">{{.Text.role_column}}</th><th scope="col">{{.Text.status_column}}</th>{{if .Hosted}}<th scope="col">{{.Text.email_column}}</th><th scope="col">{{.Text.expiry_column}}</th>{{end}}<th scope="col">{{.Text.actions_column}}</th></tr></thead>
         <tbody id="users"><tr><td colspan="{{if .Hosted}}6{{else}}4{{end}}">{{.Text.loading}}</td></tr></tbody>
@@ -135,10 +144,17 @@
 {{if .Hosted}}<dialog id="topup-dialog" class="admin-dialog" aria-labelledby="topup-title" aria-describedby="topup-help">
   <div class="dialog-heading"><div><p class="eyebrow">{{.Text.hosting_official}}</p><h2 id="topup-title">{{.Text.topup_title}}</h2></div><button id="topup-close" type="button" class="secondary">{{.Text.topup_close}}</button></div>
   <p id="topup-account" class="dialog-account"></p><p id="topup-expiry" class="fine"></p>
-  <p id="topup-help" class="fine">{{.Text.topup_help}}</p>
+  <ul id="topup-accounts" hidden></ul>
   <form id="topup-form">
-    <label>{{.Text.topup_days}}<input name="days" type="number" min="1" max="3650" step="1" value="30" required></label>
+    <div class="topup-modes" role="radiogroup" aria-label="{{.Text.topup_mode}}">
+      <label><input name="mode" type="radio" value="days" checked>{{.Text.topup_by_days}}</label>
+      <label><input name="mode" type="radio" value="date">{{.Text.topup_by_date}}</label>
+    </div>
+    <label id="topup-days-field">{{.Text.topup_days}}<input name="days" type="number" min="1" max="3650" step="1" value="30" required></label>
+    <label id="topup-date-field" hidden>{{.Text.topup_date}}<input name="target_date" type="date" max="9999-12-31" required disabled></label>
+    <p id="topup-help" class="fine">{{.Text.topup_help}}</p>
     <label>{{.Text.topup_note}}<textarea name="note" rows="3" maxlength="250" placeholder="{{.Text.topup_note_placeholder}}"></textarea></label>
+    <p id="topup-summary" role="status" hidden></p>
     <p id="topup-result" class="form-result" role="status" aria-live="polite"></p>
     <button id="topup-submit" type="submit">{{.Text.topup_confirm}}</button>
   </form>

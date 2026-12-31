@@ -204,7 +204,73 @@ async function start() {
   }
   let users = [];
   const topups = hosted && document.getElementById("topup-dialog")
-    ? createAdminTopups({document,t,request,notice,reload:async()=>{await loadUsers();await loadAudit();},date}) : null;
+    ? createAdminTopups({document,t,request,notice,reload:async()=>{await Promise.all([loadUsers(),loadAudit()]);},date}) : null;
+  const selectAll = document.getElementById("topup-all");
+  const batchButton = document.getElementById("topup-batch");
+  const selectionResult = document.getElementById("topup-selection-result");
+  const topupChoices = new Map();
+  let selecting = null;
+
+  function selectedUsers() {
+    return users.filter(user => topupChoices.get(user.id)?.checked);
+  }
+  function renderSelection() {
+    if (!topups) return;
+    const count = selectedUsers().length;
+    const more = Boolean(pages.get("users")?.next);
+    selectAll.checked = count > 0 && count === topupChoices.size && !more;
+    selectAll.indeterminate = count > 0 && !selectAll.checked;
+    selectAll.disabled = !!selecting || (!more && !topupChoices.size);
+    batchButton.disabled = !!selecting || count === 0;
+    document.getElementById("topup-count").textContent = selecting ? t("topup_selecting") : t("topup_selected", {count});
+    for (const input of topupChoices.values()) input.disabled = !!selecting;
+  }
+  function topupChoice(user, label) {
+    const choice = element("label", "", "topup-choice");
+    const input = element("input", "");
+    input.type = "checkbox";
+    input.setAttribute("aria-label", t("topup_select_user", {login: user.login}));
+    input.checked = topupChoices.get(user.id)?.checked || false;
+    input.addEventListener("change", () => {
+      selectionResult.textContent = "";
+      if (selectedUsers().length > topups.limit) {
+        input.checked = false;
+        selectionResult.textContent = t("topup_limit", {count: topups.limit});
+      }
+      renderSelection();
+    });
+    topupChoices.set(user.id, input);
+    choice.append(input, label);
+    return choice;
+  }
+  if (topups) {
+    selectAll.addEventListener("change", async () => {
+      const state = pages.get("users");
+      if (!state || state.loading || selecting) return renderSelection();
+      const checked = selectAll.checked;
+      selectionResult.textContent = "";
+      selecting = state;
+      renderSelection();
+      try {
+        // Load the full search result before selecting so a page boundary cannot truncate a grant.
+        while (checked && state.next && topupChoices.size <= topups.limit) {
+          await loadUsers(true);
+          if (state !== pages.get("users")) return;
+        }
+        if (checked && topupChoices.size > topups.limit) {
+          selectionResult.textContent = t("topup_limit", {count: topups.limit});
+          return;
+        }
+        for (const input of topupChoices.values()) input.checked = checked;
+      } catch (error) {
+        if (state === pages.get("users")) selectionResult.textContent = error.message;
+      } finally {
+        if (selecting === state) selecting = null;
+        renderSelection();
+      }
+    });
+    batchButton.addEventListener("click", () => topups.open(selectedUsers()));
+  }
   function renderUsers() {
     const parent = document.getElementById("users"); parent.replaceChildren();
     const filter = document.getElementById("user-filter").value.trim().toLowerCase();
@@ -218,7 +284,9 @@ async function start() {
       manage.type = "button"; manage.disabled = selectedAccount.id === user.id;
       manage.addEventListener("click", () => selectAccount(user));
       buttons.unshift(manage);
+      let accountLabel = identity(user.login, user.id);
       if (topups && !user.administrator && user.verified && !user.disabled) {
+        accountLabel = topupChoice(user, accountLabel);
         const topup=element("button",t("topup_title"),"record-action topup-action");
         topup.type="button";topup.addEventListener("click",()=>topups.open(user));buttons.unshift(topup);
       }
@@ -230,7 +298,7 @@ async function start() {
           return request(`/v1/admin/users/${user.id}/reset`, "POST", { password });
         }));
       }
-      const columns = [["account_column", identity(user.login, user.id)],
+      const columns = [["account_column", accountLabel],
         ["role_column", tag(t(current ? "current_administrator" : user.administrator ? "administrator_role" : "user_role"))],
         ["status_column", tag(t(user.disabled ? "disabled" : "enabled"), user.disabled ? "muted" : "good")]];
       if (hosted) columns.push(["email_column", tag(t(user.verified ? "verified" : "unverified"), user.verified ? "good" : "muted")],
@@ -238,8 +306,15 @@ async function start() {
       columns.push(["actions_column", actions(...buttons)]); tableRow(parent, columns);
     });
     if (!matches.length) empty(parent, hosted ? 6 : 4, filter ? t("no_search_results") : t("no_records"));
+    renderSelection();
   }
   async function loadUsers(more = false) {
+    if (topups && !more) {
+      selecting = null;
+      topupChoices.clear();
+      selectionResult.textContent = "";
+      renderSelection();
+    }
     const search = document.getElementById("user-filter").value.trim();
     const path = search ? "/v1/admin/users?" + new URLSearchParams({ q: search }) : "/v1/admin/users";
     await page("users", path, "users", items => { users = items; renderUsers(); }, more);
